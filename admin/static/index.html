@@ -1900,6 +1900,22 @@ function closeSideMenu() {
   if (btn) btn.setAttribute("aria-expanded", "false");
 }
 
+// 顶栏吸顶偏移：移动端（<=900px）侧栏条本身固定在视口顶部，顶栏需紧贴其下，
+// 否则会被侧栏盖住一截。把侧栏实际高度同步到 --app-side-h，供 desktop.css 使用。
+(function syncTopbarOffset(){
+  const side = document.getElementById("appSide");
+  if (!side) return;
+  const compact = window.matchMedia("(max-width:900px)");
+  const apply = () => {
+    const h = compact.matches ? side.offsetHeight : 0;
+    document.documentElement.style.setProperty("--app-side-h", h + "px");
+  };
+  if (window.ResizeObserver) new ResizeObserver(apply).observe(side);
+  window.addEventListener("resize", apply);
+  compact.addEventListener?.("change", apply);
+  apply();
+})();
+
 // 导航项：带 data-tab 的是面板切换（「退出登录」没有 data-tab，走自己的 onclick）。
 // 用 data-tab 存在性判断，比维护类名白名单更不容易漏。
 document.querySelectorAll(".side-item").forEach(b => {
