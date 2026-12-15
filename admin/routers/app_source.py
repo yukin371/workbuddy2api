@@ -119,7 +119,7 @@ def _node_version() -> str:
         if cached and cached[0] == exe:
             return cached[1]
         r = subprocess.run([exe, "--version"], capture_output=True,
-                           text=True, timeout=5,
+                           text=True, encoding="utf-8", errors="replace", timeout=5,
                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         version = (r.stdout or "").strip() if r.returncode == 0 else ""
         if version:

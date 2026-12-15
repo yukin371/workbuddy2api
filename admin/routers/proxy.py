@@ -1686,10 +1686,49 @@ async def _prepare_stream_response(source, anthropic=False):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+def _sticky_wait_target(db: Session, kwargs: dict, deadline: float) -> bool:
+    """会话绑定的账号健康但租约已满时返回 True（应等它，而不是切号）。
+
+    为什么：粘性路由的意义是让同一段对话稳定落在同一账号。只在「该账号
+    确实不可用」（禁用、冷却、模型受限、被排除）时才允许换号；仅仅因为
+    瞬时并发占满就换号，会打碎上游上下文/前缀缓存，原生 WorkBuddy 会话
+    还会因为换号导致对话中断。等待受请求等待期限约束，超时后仍可回退换号。
+    """
+    sticky_key = kwargs.get("sticky_key") or ""
+    if not sticky_key:
+        return False
+    uid = POOL.sticky.peek(sticky_key)
+    if not isinstance(uid, str) or not uid:
+        return False
+    query = scope_accounts(db.query(Account), kwargs.get("account_id"), kwargs.get("key_id"))
+    account = query.filter(Account.uid == uid, Account.status == "active").first()
+    if account is None:
+        return False
+    excluded = kwargs.get("exclude_ids")
+    if excluded and account.id in excluded:
+        return False
+    now = datetime.utcnow()
+    for field in ("cool_until", "breaker_until", "degrade_until"):
+        until = getattr(account, field)
+        if isinstance(until, datetime) and until > now:
+            return False
+    if not POOL.inflight.full(uid, POOL.limit_for(account)):
+        return False
+    # Healthy for this request (ignoring capacity) → wait for its lease to free.
+    probe = {k: v for k, v in kwargs.items() if k not in ("exclude_ids",)}
+    probe.update(mark_picked=False, sticky_key="", only_uid=uid, ignore_capacity=True)
+    return _select_account(db, **probe) is not None
+
+
 async def _select_account_with_wait(db, **kwargs):
     try:
         deadline = time.monotonic() + max(1, getattr(settings, 'GATEWAY_WAIT_TIMEOUT', 180))
         while True:
+            # 绑定号只是暂时满载：等待它的租约释放，避免对话中途切号。
+            if time.monotonic() < deadline and await _blocking_call(_sticky_wait_target, db, kwargs, deadline):
+                await _blocking_call(db.rollback)
+                await asyncio.sleep(min(.25, max(.01, deadline - time.monotonic())))
+                continue
             account = await _blocking_call(_select_account, db, **kwargs)
             if account is not None or POOL.waf.active() or time.monotonic() >= deadline:
                 return account
@@ -1758,7 +1797,8 @@ _CREDIT_RE = re.compile(r"x\s*([0-9]+(?:\.[0-9]+)?)")
 
 def _transient_cool_fallback(db: Session, exclude_ids: set | None,
                              min_balance: int, now: datetime,
-                             limit: int = 5, account_id=None, key_id=None) -> list:
+                             limit: int = 5, account_id=None, key_id=None,
+                             only_uid: str = "") -> list:
     """整池都在临时冷却时的兜底候选（冷却最早到期的前 `limit` 个）。
 
     只在 `_select_account` 的严格过滤结果为空时调用。语义是「退一档，
@@ -1778,6 +1818,8 @@ def _transient_cool_fallback(db: Session, exclude_ids: set | None,
            .filter(Account.status == "active",
                    Account.cool_kind.in_(tuple(_TRANSIENT_COOL_KINDS))))
     q = scope_accounts(q, account_id, key_id)
+    if only_uid:
+        q = q.filter(Account.uid == only_uid)
     if min_balance > 0:
         q = q.filter(Account.balance_remain > 0)
     if exclude_ids:
@@ -1868,7 +1910,8 @@ def _looks_login_dead(acc: Account, now: datetime) -> bool:
 def _select_account(db: Session, exclude_ids: set | None = None,
                     min_balance: int = 1, mark_picked: bool = True,
                     model: str = "", sticky_key: str = "",
-                    require_realm: str = "", account_id=None, key_id=None) -> Account | None:
+                    require_realm: str = "", account_id=None, key_id=None,
+                    only_uid: str = "", ignore_capacity: bool = False) -> Account | None:
     """从健康账号池中挑选一个账号。
 
     选号 = 会话粘性（命中即定）→ 健康过滤 → **到期紧迫度（硬优先）** →
@@ -1896,6 +1939,8 @@ def _select_account(db: Session, exclude_ids: set | None = None,
       * `lru`      最久未用优先（确定性）
       * `weighted` 三因子加权随机（余额占比 ×10 + 快过期积分占比 ×8 + 闲置补偿），
                    Top-5 短名单内抽签 —— 概率倾斜而非硬排序，流量摊得更开
+      * `balanced` 均衡负载：按「在途请求 + 活跃粘性会话」最少优先，
+                   同级内再按最久未用/id 决出，适合长会话与并发混合场景
 
     防撞号：100ms 内刚被选中的账号跳过（内存窗口，不再每次 commit 数据库）。
     若全部刚被用过则兜底放行，绝不因为防撞号而选不出号。
@@ -1909,6 +1954,8 @@ def _select_account(db: Session, exclude_ids: set | None = None,
             min_balance = 0
     q = db.query(Account).filter(Account.status == "active")
     q = scope_accounts(q, account_id, key_id)
+    if only_uid:
+        q = q.filter(Account.uid == only_uid)
     if min_balance > 0:
         q = q.filter(Account.balance_remain > 0)
     if exclude_ids:
@@ -1928,7 +1975,8 @@ def _select_account(db: Session, exclude_ids: set | None = None,
         # 14003 这类「请求过于频繁」很可能已经自然恢复；即便没恢复，
         # 试一次也远好于给用户一个必然失败的 503。
         rows = _transient_cool_fallback(db, exclude_ids, min_balance, now,
-                                        account_id=account_id, key_id=key_id)
+                                        account_id=account_id, key_id=key_id,
+                                        only_uid=only_uid)
         if rows:
             _logger.warning(
                 "号池全部处于临时冷却中，启用兜底候选 %d 个（最早的 %s 到期）",
@@ -1960,10 +2008,14 @@ def _select_account(db: Session, exclude_ids: set | None = None,
         if not rows:
             return None
 
-    # 在途占满的号不参与选号（把并发摊平到整个池子，避免单号过载→成片 429）
-    rows = POOL.available(rows)
-    if not rows:
-        return None
+    # 在途占满的号不参与选号（把并发摊平到整个池子，避免单号过载→成片 429）。
+    # 但「暂时占满」不等于账号失效：先记下容量过滤前的健康身份集合，
+    # 粘性解析只看这个集合，避免一次并发满载就把整段会话的绑定删掉。
+    sticky_known = {a.uid or "" for a in rows}
+    if not ignore_capacity:
+        rows = POOL.available(rows)
+        if not rows:
+            return None
 
     # 真实客户端 IP / realm 维度：本系统只保留 CN 域，require_realm 预留扩展位。
     if require_realm:
@@ -1978,7 +2030,7 @@ def _select_account(db: Session, exclude_ids: set | None = None,
 
     # -- 第一层：会话粘性（命中即定，优先于自动均衡策略）------------------
     if sticky_key:
-        bound = POOL.sticky.resolve(sticky_key, {a.uid or "" for a in rows})
+        bound = POOL.sticky.resolve(sticky_key, sticky_known)
         if bound:
             hit = next((a for a in rows if (a.uid or "") == bound), None)
             if hit is not None:
@@ -2000,17 +2052,34 @@ def _select_account(db: Session, exclude_ids: set | None = None,
     urgent = pool_rows if free_model else [a for a in pool_rows if pool.expiry_key(a, now)[0] == best_rank]
 
     # Keep explicit ordering/expiry tiers, then spread simultaneous chats.
-    least_busy = min(POOL.inflight.count(a.uid or "") for a in urgent)
-    urgent = [a for a in urgent if POOL.inflight.count(a.uid or "") == least_busy]
+    strategy = settings.ACCOUNT_SELECT
+    if strategy == "balanced":
+        # 均衡策略把「正在承载的会话数」也算进负载：只看瞬时在途会让
+        # 长连接/多轮会话长期压在少数账号上；粘性会话数 + 在途数一起摊平。
+        loads = POOL.sticky.load_by_uid()
+
+        def _load(a: Account) -> tuple[int, int]:
+            uid = a.uid or ""
+            current = POOL.inflight.count(uid)
+            return current + loads.get(uid, 0), current
+
+        best_load = min(_load(a) for a in urgent)
+        urgent = [a for a in urgent if _load(a) == best_load]
+    else:
+        least_busy = min(POOL.inflight.count(a.uid or "") for a in urgent)
+        urgent = [a for a in urgent if POOL.inflight.count(a.uid or "") == least_busy]
 
     # -- 第四层：按策略在同紧迫度档位内选择 --------------------------------
     acc: Account | None = None
-    strategy = settings.ACCOUNT_SELECT
     if free_model:
         # Zero-credit requests do not burn expiring credits: spread load instead
         # of exhausting the daily quota of the highest-credit account first.
         acc = min(urgent, key=lambda a: (POOL.inflight.count(a.uid or ""),
                                         a.last_used_at or datetime.min, a.id))
+    elif strategy == "balanced":
+        # 负载并列时用最久未用 + id 稳定决出，避免每次都压到同一个号。
+        urgent.sort(key=lambda a: (a.last_used_at or datetime.min, a.id))
+        acc = urgent[0]
     elif strategy == "weighted":
         canon = [
             {"uid": a.uid or "", "credits": int(a.balance_remain or 0),

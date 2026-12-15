@@ -381,6 +381,40 @@ class StickyRouter:
             self._bind[key] = (uid, now)  # 滚动续期
             return uid
 
+    def peek(self, key: str) -> str | None:
+        """只查看会话当前绑定的账号，不续期、不因临时占满而解绑。
+
+        选号层用它区分「绑定号只是暂时忙」与「绑定号确实不可用」：
+        前者应在容量内短暂等待，而不是把整段会话切到另一个账号。
+        """
+        if not self._enabled or not key:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            ent = self._bind.get(key)
+            if ent is None:
+                return None
+            uid, last = ent
+            if now - last > self._ttl:
+                self._bind.pop(key, None)
+                return None
+            return uid
+
+    def load_by_uid(self) -> dict[str, int]:
+        """每个账号当前承载的活跃粘性会话数（顺带清理过期绑定）。"""
+        if not self._enabled:
+            return {}
+        now = time.monotonic()
+        with self._lock:
+            dead = [k for k, (_, t) in self._bind.items() if now - t > self._ttl]
+            for k in dead:
+                self._bind.pop(k, None)
+            out: dict[str, int] = {}
+            for uid, _ in self._bind.values():
+                if uid:
+                    out[uid] = out.get(uid, 0) + 1
+            return out
+
     def bind(self, key: str, uid: str) -> None:
         """显式绑定（幂等覆盖）。供「粘性跟随最终成功号」使用。"""
         if not self._enabled or not key or not uid:
@@ -693,6 +727,36 @@ def session_key_for(body: dict) -> str:
     return extract_session_key(body) or fallback_session_key(body)
 
 
+#: WorkBuddy 原生协议可能在顶层或 metadata 里携带的会话标识字段。
+#: 这些字段标识「同一段对话」，与消息级 requestId/messageId 无关。
+_NATIVE_SESSION_KEYS = (
+    "conversationId", "conversation_id",
+    "chatId", "chat_id",
+    "sessionId", "session_id",
+    "threadId", "thread_id",
+    "dialogId", "dialog_id",
+)
+
+
+def extract_native_session_key(body: dict) -> str:
+    """提取 WorkBuddy 原生请求的会话粘性键。
+
+    原生客户端通常把 conversationId / chatId / sessionId 放在请求体顶层，
+    也有封装层把它们放进 metadata。这里按 metadata → 顶层的顺序取第一个
+    非空字符串；都没有时回退到首条 user 消息签名（与 OpenAI 入口共用兜底）。
+    """
+    if not isinstance(body, dict):
+        return ""
+    meta = body.get("metadata")
+    containers = [meta, body] if isinstance(meta, dict) else [body]
+    for container in containers:
+        for k in _NATIVE_SESSION_KEYS:
+            v = container.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+    return fallback_session_key(body)
+
+
 def _has_user_id(body: dict) -> bool:
     """body 是否携带用户维度标识（metadata.user_id 或顶层 user_id）。"""
     meta = body.get("metadata")
@@ -748,6 +812,7 @@ class PoolRuntime:
         return {
             "inflight": self.inflight.snapshot(),
             "sticky_bindings": self.sticky.count(),
+            "sticky_load": self.sticky.load_by_uid(),
             "waf_ip_blocked": self.waf.active(),
             "waf_ip_remaining_s": self.waf.remaining(),
         }

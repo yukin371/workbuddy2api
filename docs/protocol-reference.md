@@ -8,6 +8,7 @@
 | --- | --- |
 | 客户端协议分析 | `wb_asar.py` 提取客户端资源；设备参数、请求头与活动协议的分析过程见下方原始报告 |
 | 三种 API 协议 | `admin/routers/proxy.py` 接收 OpenAI Chat、Responses 和 Anthropic Messages；`anthropic_adapter.py` 处理思考参数和工具消息 |
+| 原生 WorkBuddy 聚合 | `admin/routers/wd_native.py` 提供与官方后端同形的 `/v2/chat/completions` 与 `/v2/*` 透传，供 WorkBuddy 客户端/原生工具直接复用号池；原生会话键、绑定号满载等待与提交后不切号见该文件说明 |
 | 账号调度与流量治理 | 账号租约、维护任务预留、会话粘性、冷却和出口保护共用调度状态，详见 [调度加固说明](2api-increment-risk-scheduling.md) |
 | 登录与短信 | `admin/wb_login.py` 维护上游会话；`admin/routers/login.py` 校验地区、手机号，并限制共享出口的短信频率 |
 | 余额与活动 | 导入和奖励领取后刷新余额及到期快照；定时任务只在账号可用时执行维护 |
@@ -519,7 +520,7 @@ WORKBUDDY_VERSION              # 默认 2.0.0
 
 ### 3.5 环境变量（admin）
 
-`ADMIN_DATABASE_URL` · `ADMIN_REDIS_URL` · `ADMIN_BACKEND` · `ADMIN_USERNAME` · `ADMIN_PASSWORD` · `ADMIN_JWT_SECRET`（≥32 字节）· `ADMIN_JWT_EXPIRE_HOURS` · `ADMIN_COST_PER_TOKEN` · `ADMIN_ACCOUNT_SELECT`（`expiring` 默认 / `oldest` / `remain` / `lru` / `weighted`，见 [10.1](#101-选号策略所有策略都先按积分到期紧迫度硬优先)）· `ADMIN_PORT` · `ADMIN_CLIENT_AUTH_DIR` · `CONVERTER_API_KEY`（内嵌 `/gw` 网关的 Key；**不配则不挂载 `/gw`**）· `ADMIN_ENABLE_DOCS`（默认 `0`，公网请保持关闭，见 [10.13](#1013-安全加固2026-09-24-外部审计后的修复)）
+`ADMIN_DATABASE_URL` · `ADMIN_REDIS_URL` · `ADMIN_BACKEND` · `ADMIN_USERNAME` · `ADMIN_PASSWORD` · `ADMIN_JWT_SECRET`（≥32 字节）· `ADMIN_JWT_EXPIRE_HOURS` · `ADMIN_COST_PER_TOKEN` · `ADMIN_ACCOUNT_SELECT`（`expiring` 默认 / `oldest` / `remain` / `lru` / `weighted` / `balanced`，见 [10.1](#101-选号策略所有策略都先按积分到期紧迫度硬优先)）· `ADMIN_PORT` · `ADMIN_CLIENT_AUTH_DIR` · `CONVERTER_API_KEY`（内嵌 `/gw` 网关的 Key；**不配则不挂载 `/gw`**）· `ADMIN_ENABLE_DOCS`（默认 `0`，公网请保持关闭，见 [10.13](#1013-安全加固2026-09-24-外部审计后的修复)）
 
 流量治理（详见 [第十章](#十稳定性与流量治理限速--并发--保活)，完整清单见 `.env.example`）：
 
@@ -1776,6 +1777,7 @@ workbuddy2api/
 | `remain` | 剩余最多优先 | 想让单号尽量多地承接请求 |
 | `lru` | 最久未用优先 | 纯粹想摊开流量 |
 | `weighted` | 三因子加权随机（见下） | 多账号长期跑，想概率倾斜 |
+| `balanced` | 在途数 + 活跃粘性会话数最少者优先 | 原生多账号聚合：按真实负载摊平，避免长会话把某一个号压满 |
 
 **为什么把紧迫度提成硬优先，而不是只放在 `weighted` 的权重里**：
 权重是**概率倾斜** —— 一个 7 天内到期的号只是「更容易」被选中，而不是「一定先被选中」。
@@ -1870,6 +1872,23 @@ workbuddy2api/
 
 绑定是滚动的（每次命中续期），账号不可用时自动解绑重分配；请求成功后把会话
 **重绑到实际成功的账号**，让多轮收敛到「对该会话持续成功」的那个号。
+
+**原生 WorkBuddy 聚合（`admin/routers/wd_native.py`）的会话键与等待语义**：
+
+- 会话键先取原生字段：`conversationId` / `conversation_id` / `chatId` / `chat_id` /
+  `sessionId` / `session_id` / `threadId` / `thread_id` / `dialogId` / `dialog_id`
+  （`metadata` 与顶层都查），都没有时再退回「首条 user 消息 sha256」（请求体带
+  `user_id` 时同样关闭兜底）。由 `admin/pool.py::extract_native_session_key` 统一提取，
+  与代理链路共用同一套 `StickyRouter`；
+- **固定账号只是暂时占满并发额度（在途满）时，不再立刻换号**：`_select_account_with_wait`
+  会先把本次选号回滚，在该账号上等待（上限 `ADMIN_GATEWAY_WAIT_TIMEOUT`），
+  租约释放后继续由同一个号承接；只有该号被排除、冷却/熔断/降智、或被管理员停用等
+  「真不可用」情形才解绑换号。这样对话中段不会因为一次并发峰值就跳到别的账号，
+  进而触发上游前缀缓存失效或风控特征；
+- **字节一旦提交给客户端（已见到真实内容）就绝不换号**：后续出现截断/上游错误时，
+  只补一个协议终态错误事件（`upstream_stream_interrupted` 或截断 `finish` 桩），
+  由客户端决定重试，不会把「开头来自 A 号、结尾来自 B 号」的拼接流吐出去；
+  只有尚未输出任何内容的前置失败（4xx/5xx、连接失败、200 错误信封）才在账号间轮转。
 
 ### 10.4 错误分类与账号处置（一张表看懂）
 

@@ -82,7 +82,14 @@ def _local_key() -> tuple[str, bytes]:
         raise CredentialDecodeError('未配置官方客户端加密能力，请管理员配置 WORKBUDDY_CREDENTIAL_KEY_FILE；也可使用明文备份或手机号授权登录')
     from wb_install import WB
     install = WB.install_dir()
-    executable = Path(install) / 'WorkBuddy.exe' if install else None
+    executable = None
+    if install:
+        # Versioned layout (5.13+): the real Electron binary is WorkBuddy-app.exe inside
+        # versions/<ver>; the base WorkBuddy.exe is only a launcher and ignores -e.
+        candidates = [Path(install) / name for name in
+                      ('WorkBuddy-app.exe', 'WorkBuddy.exe', 'CodeBuddy-app.exe', 'CodeBuddy.exe')]
+        candidates += [Path(install).parent / 'WorkBuddy.exe', Path(install).parent / 'CodeBuddy.exe']
+        executable = next((p for p in candidates if p.is_file()), None)
     if executable is None or not executable.is_file():
         raise CredentialDecodeError('这是新版客户端加密凭证，未找到本机 WorkBuddy；请配置客户端安装目录或使用手机号授权登录')
     stat = executable.stat()

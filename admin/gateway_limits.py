@@ -271,7 +271,12 @@ class GatewayAdmissionMiddleware:
         from starlette.responses import JSONResponse
         # Model listing / health probes do not start inference and must not
         # consume the same quota or occupy a long-running generation slot.
-        if (scope['type'] != 'http' or not scope.get('path', '').startswith('/v1/')
+        # Native WorkBuddy chat (/v2/chat/completions) shares the same per-key
+        # admission contract when an API Key is used; account-token callers
+        # resolve to no key above and pass through untouched.
+        path = scope.get('path', '')
+        if (scope['type'] != 'http'
+                or not (path.startswith('/v1/') or path == '/v2/chat/completions')
                 or scope.get('method', 'POST').upper() in ('GET', 'HEAD', 'OPTIONS')):
             return await self.app(scope, receive, send)
         headers = dict(scope.get('headers', []))

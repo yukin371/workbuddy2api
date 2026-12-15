@@ -35,24 +35,38 @@ class _NullTray:
     state = "stopped"
 
 
-def select_port(preferred: int) -> int:
-    """Keep the configured port unless another listener or reservation owns it."""
+def select_port(preferred: int, wait_seconds: float = 3.0) -> int:
+    """Keep the configured port unless another listener or reservation owns it.
+
+    A restart can briefly race with the previous backend releasing the port; wait a
+    moment before falling back. The fallback port is temporary (see save_port) and
+    never becomes the new preferred port, otherwise configured clients break.
+    """
     preferred = int(preferred)
     if not 1 <= preferred <= 65535:
         raise ValueError("服务端口必须在 1 到 65535 之间")
-    with socket.socket() as sock:
-        try:
-            with socket.socket() as probe:
-                probe.settimeout(.2)
-                if probe.connect_ex(("127.0.0.1", preferred)) == 0:
-                    raise OSError("Port already in use")
-            sock.bind(("0.0.0.0", preferred))
-        except OSError:
-            sock.bind(("0.0.0.0", 0))
-        return sock.getsockname()[1]
+    deadline = time.monotonic() + max(0.0, float(wait_seconds))
+    while True:
+        with socket.socket() as sock:
+            try:
+                with socket.socket() as probe:
+                    probe.settimeout(.2)
+                    if probe.connect_ex(("127.0.0.1", preferred)) == 0:
+                        raise OSError("Port already in use")
+                sock.bind(("0.0.0.0", preferred))
+                return preferred
+            except OSError:
+                if time.monotonic() >= deadline:
+                    sock.bind(("0.0.0.0", 0))
+                    return sock.getsockname()[1]
+        time.sleep(.25)
 
 
-def save_port(base: Path, config: dict, port: int) -> None:
+def save_port(base: Path, config: dict, port: int, preferred: int | None = None) -> None:
+    # A temporary fallback port must not overwrite the configured port, or the
+    # next start (and every client pointing at the configured port) loses the gateway.
+    if preferred is not None and int(port) != int(preferred):
+        return
     if config.get("port") != port:
         # Write only after our own backend confirms readiness, never on a failed start.
         config["port"] = port
@@ -396,7 +410,8 @@ class DesktopAPI:
             if self.process and self.process.poll() is None:
                 self.process.terminate()
                 self.process.wait(timeout=10)
-            self.port = select_port(self.config.get("port", 8790))
+            preferred_port = int(self.config.get("port", 8790))
+            self.port = select_port(preferred_port)
             command = [sys.executable]
             if not getattr(sys, "frozen", False):
                 command.append(str(ROOT / "desktop_entry.py"))
@@ -423,7 +438,7 @@ class DesktopAPI:
                     with urllib.request.urlopen(request, timeout=1) as response:
                         if not json.load(response).get("ready"):
                             continue
-                    save_port(self.base, self.config, self.port)
+                    save_port(self.base, self.config, self.port, preferred_port)
                     self.tray.set_state("running")
                     if not self.window:
                         # Tray-only session: starting succeeded, so nothing else to show.

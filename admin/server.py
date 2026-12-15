@@ -30,6 +30,7 @@ from admin.routers import growth_center
 from admin.routers import benefits
 from admin import credit_journal  # register transactional balance observations
 from admin.routers import maintenance
+from admin.routers import wd_native
 
 logger = logging.getLogger("admin.server")
 
@@ -137,6 +138,9 @@ app.include_router(accounts.router)
 app.include_router(keys.router)
 app.include_router(models.router)
 app.include_router(proxy.router)
+if getattr(settings, "WD_NATIVE_ENABLED", True):
+    # WorkBuddy 原生协议多账号聚合入口（/v2/chat/completions + /v2/* 透传）。
+    app.include_router(wd_native.router)
 app.include_router(audio.router)
 app.include_router(sync.router)
 app.include_router(schedules.router)

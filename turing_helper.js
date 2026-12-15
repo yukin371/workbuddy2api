@@ -66,6 +66,27 @@ function looksLikeInstall(dir) {
   }
 }
 
+// WorkBuddy 5.13+ 把真正的应用放进 <base>/versions/<ver>/resources/app.asar，
+// 基目录本身不再直接包含 resources。这里把基目录展开成实际安装目录
+// （旧布局返回自身；版本化布局返回按版本号倒序的完整版本目录）。
+function versionedInstallDirs(base) {
+  const out = [];
+  if (!base) return out;
+  if (looksLikeInstall(base)) out.push(base);
+  const versions = path.join(base, "versions");
+  try {
+    if (!fs.statSync(versions).isDirectory()) return out;
+    const dirs = fs.readdirSync(versions)
+      .map((name) => path.join(versions, name))
+      .filter((dir) => looksLikeInstall(dir))
+      .sort((a, b) => path.basename(b).localeCompare(path.basename(a), undefined, { numeric: true }));
+    for (const dir of dirs) out.push(dir);
+  } catch (_) {
+    /* 没有 versions 目录：保持旧布局行为 */
+  }
+  return out;
+}
+
 function readJson(p) {
   try {
     return JSON.parse(fs.readFileSync(p, "utf8"));
@@ -120,8 +141,11 @@ function collectCandidateDirs() {
     if (looksLikeSdk(e)) {
       add(e);
     } else {
-      // 当作安装基目录，拼上已知相对路径再试
-      for (const rel of REL_SDK_PATHS) add(path.join(e, rel));
+      // 当作安装目录（基目录或某个版本目录），展开候选项
+      const roots = versionedInstallDirs(e);
+      for (const root of roots.length ? roots : [e]) {
+        for (const rel of REL_SDK_PATHS) add(path.join(root, rel));
+      }
     }
   }
 
@@ -154,7 +178,10 @@ function collectCandidateDirs() {
   }
 
   for (const base of bases) {
-    for (const rel of REL_SDK_PATHS) add(path.join(base, rel));
+    const roots = versionedInstallDirs(base);
+    for (const root of roots.length ? roots : [base]) {
+      for (const rel of REL_SDK_PATHS) add(path.join(root, rel));
+    }
   }
   return out;
 }

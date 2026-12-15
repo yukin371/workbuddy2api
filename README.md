@@ -82,6 +82,15 @@ OpenAI / Responses / Anthropic 兼容客户端
 
 共享网关的 Chat、Responses 和 Anthropic 三个入口共用 API Key、账号池和记账规则。`/gw` 仅在配置 `CONVERTER_API_KEY` 后挂载，使用独立密钥和本机凭证；普通多账号接入直接使用 `/v1/*`。
 
+除 `/v1/*` 协议转换入口外，网关还提供 **WorkBuddy 原生协议聚合入口**（`ADMIN_WD_NATIVE=1`，默认开启），让 WorkBuddy 客户端/原生工具直接复用同一账号池：
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `POST /v2/chat/completions` | 原生 WorkBuddy 对话入口：请求/响应不转换协议，按 `conversationId` / `chatId` / `sessionId` 等字段做会话粘性，复用号池选号、租约、冷却、提交前换号与流式提交保护 |
+| 其他 `/v2/*` | 透明透传给上游：账号信息、模型目录、事件上报等使用客户端自身身份；使用 API Key 时借用号池健康账号凭据 |
+
+鉴权支持后台 API Key（`Authorization: Bearer <API Key>` 或 `X-API-Key`），也支持号池中任一启用账号的 `accessToken`（官方客户端登录态）。原生客户端用自己的账号令牌通过鉴权时，对话请求只使用公共号池中的**其他**账号，自身账号不参与选号，也不会被网关刷新凭据；`/v2/plugin/auth/token/refresh` 透传得到的新令牌会回写到对应账号记录。原生会话的绑定账号只是并发占满时，选号层会等待其租约释放（受 `ADMIN_GATEWAY_WAIT_TIMEOUT` 约束），避免因为瞬时负载把进行中的对话切到另一个账号；流式响应在出现真实正文前才允许无感换号，开始输出后绝不中途切号。
+
 ## 项目结构
 
 ```text
@@ -525,7 +534,8 @@ CC Switch 中对应填写 Anthropic 服务地址、后台 API Key 和模型。�
 | `ADMIN_BACKEND` | 上游服务地址，默认 `https://copilot.tencent.com` |
 | `ADMIN_CLIENT_AUTH_DIR` | 扫描和切换本机账号时读取的凭证目录 |
 | `WORKBUDDY_CREDENTIAL_KEY_FILE` | 官方加密凭证能力的私有配置路径，Linux / Docker 按需配置 |
-| `ADMIN_ACCOUNT_SELECT` | `expiring`（默认）/ `oldest` / `remain` / `lru` / `weighted` |
+| `ADMIN_ACCOUNT_SELECT` | `expiring`（默认）/ `oldest` / `remain` / `lru` / `weighted` / `balanced`（在途 + 活跃会话均衡） |
+| `ADMIN_WD_NATIVE` | 是否挂载 WorkBuddy 原生 `/v2` 聚合入口，默认 `1` |
 | `ADMIN_POOL_MAX_IN_FLIGHT` | 单账号最大在途请求数，默认 `3` |
 | `ADMIN_POOL_MAX_ROTATE` / `ADMIN_POOL_MAX_TOTAL_ATTEMPTS` | 单请求的换号与总尝试次数上限，默认均为 `6` |
 | `ADMIN_POOL_RETRY_WINDOW` | 输出前重试窗口，默认 `90` 秒，不中断已经活跃的流 |
@@ -545,9 +555,9 @@ CC Switch 中对应填写 Anthropic 服务地址、后台 API Key 和模型。�
 
 | 机制 | 行为 | 实现位置 |
 | --- | --- | --- |
-| 账号选择 | 先按积分到期紧迫度筛选，再执行余额、LRU 或加权等策略 | `admin/pool.py`、`admin/credits.py` |
+| 账号选择 | 先按积分到期紧迫度筛选，再执行余额、LRU、加权或均衡（在途 + 活跃粘性会话）等策略 | `admin/pool.py`、`admin/credits.py` |
 | 在途租约 | 单账号并发上限，结束或失败时释放资源 | `admin/pool.py`、`admin/routers/proxy.py` |
-| 会话粘性 | 尽量让同会话使用同一账号，降低多轮切换 | `admin/pool.py` |
+| 会话粘性 | 同会话优先固定同一账号；绑定号仅暂时满载时等待其租约而非中途切号，账号失效或等待超时才回退换号 | `admin/pool.py`、`admin/routers/proxy.py` |
 | 独占账号 | 公共池与绑定 Key 使用不同的账号范围 | `admin/account_binding.py` |
 | 错误分类 | 区分凭证、余额、模型限额、账号限速、出口保护和网络错误 | `admin/routers/proxy.py`、`admin/health.py` |
 | 模型冷却 | 按账号与模型记录限制，单模型受限不等于账号所有模型停用 | `admin/model_limits.py`、`AccountModelCooldown` |
@@ -557,7 +567,7 @@ CC Switch 中对应填写 Anthropic 服务地址、后台 API Key 和模型。�
 | token 保活 | 串行节流续期，回写刷新后的凭证 | `admin/scheduler.py`、`converter.py` |
 | 分级超时 | 连接、读取、写入、连接池分别设置；流式按静默时间判断 | `admin/routers/proxy.py` |
 
-增加换号次数可能延长失败请求的等待时间，不能消除上游限额。已经向客户端输出的流无法通过服务端换号无缝续接；上游中途失败时，客户端仍可能需要重试。具体调度依据与历史问题分析见 [账号调度加固说明](docs/2api-increment-risk-scheduling.md) 和 [协议参考](docs/protocol-reference.md)。
+增加换号次数可能延长失败请求的等待时间，不能消除上游限额。已经向客户端输出的流无法通过服务端换号无缝续接（原生 `/v2` 与 `/v1` 入口都坚持提交后不中途切号）；上游中途失败时，客户端仍可能需要重试。具体调度依据与历史问题分析见 [账号调度加固说明](docs/2api-increment-risk-scheduling.md) 和 [协议参考](docs/protocol-reference.md)。
 
 ## 日志与常见问题
 

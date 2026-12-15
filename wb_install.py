@@ -181,16 +181,56 @@ def _iso_to_ms(s: str) -> int:
         return 0
 
 
-def _looks_like_install(d: Path) -> bool:
-    """目录是否是 WorkBuddy 安装基目录（以存在 resources/app.asar 为准）。
-
-    只认 `resources/app.asar` 这一个特征：它是 Electron 打包的必然产物，
-    比「目录名像 WorkBuddy」可靠得多（用户可以把目录改名成任意名字）。
-    """
+def _direct_install(d: Path) -> bool:
     try:
         return (d / _ASAR_REL[0] / _ASAR_REL[1]).is_file()
     except OSError:
         return False
+
+
+def _version_key(name: str) -> tuple:
+    """Sort version directory names numerically: 5.13.10 > 5.13.1."""
+    parts = re.findall(r"\d+", name or "")
+    return tuple(int(x) for x in parts) if parts else (-1,)
+
+
+def _resolve_install_root(d: Path | None) -> Path | None:
+    """Return the directory that directly contains ``resources/app.asar``.
+
+    Supports both the original layout (``<base>/resources/app.asar``) and the
+    versioned layout introduced with WorkBuddy 5.13.x:
+    ``<base>/versions/<version>/resources/app.asar``. When ``d`` is the base or
+    its ``versions`` folder, the highest complete version wins.
+    """
+    if d is None:
+        return None
+    try:
+        if _direct_install(d):
+            return d
+        versions = d / "versions"
+        if not versions.is_dir():
+            return None
+        best: Path | None = None
+        best_key: tuple | None = None
+        for child in versions.iterdir():
+            if not child.is_dir() or not _direct_install(child):
+                continue
+            key = _version_key(child.name)
+            if best is None or best_key is None or key > best_key:
+                best, best_key = child, key
+        return best
+    except OSError:
+        return None
+
+
+def _looks_like_install(d: Path) -> bool:
+    """目录是否是 WorkBuddy 安装目录（含版本化布局的安装基目录）。
+
+    只认 `resources/app.asar` 这一个特征：它是 Electron 打包的必然产物，
+    比「目录名像 WorkBuddy」可靠得多（用户可以把目录改名成任意名字）。
+    新版客户端的 asar 位于 ``versions/<版本>/resources/app.asar``。
+    """
+    return _resolve_install_root(d) is not None
 
 
 def expand_path(raw) -> Path:
@@ -238,8 +278,9 @@ def normalize_install_dir(raw) -> Path | None:
     # 依次试「原样 / 父 / 祖父」：同时覆盖上述三种输入形式
     for cand in (p, p.parent, p.parent.parent):
         try:
-            if cand and _looks_like_install(cand):
-                return cand
+            resolved = _resolve_install_root(cand)
+            if resolved is not None:
+                return resolved
         except OSError:
             continue
     return None
@@ -484,8 +525,9 @@ class _WorkBuddyInstall:
                 return base
 
         for d in self._candidate_dirs():
-            if _looks_like_install(d):
-                return d
+            resolved = _resolve_install_root(d)
+            if resolved is not None:
+                return resolved
         return None
 
     def _candidate_dirs(self):
@@ -579,10 +621,11 @@ class _WorkBuddyInstall:
         """
         if install_dir is None or os.name != "nt":
             return ""
-        exe = install_dir / "WorkBuddy.exe"
-        if not exe.is_file():
-            exe = install_dir / "CodeBuddy.exe"
-        if not exe.is_file():
+        for exe in (install_dir / "WorkBuddy.exe", install_dir / "WorkBuddy-app.exe",
+                    install_dir / "CodeBuddy.exe", install_dir / "CodeBuddy-app.exe"):
+            if exe.is_file():
+                break
+        else:
             return ""
         try:
             import ctypes
@@ -750,8 +793,9 @@ class _WorkBuddyInstall:
             "asar": str(asar),
             "asar_size": size,
             "unpacked": str(unpacked) if unpacked.is_dir() else None,
-            "marker": str(base / "WorkBuddy.exe")
-                      if (base / "WorkBuddy.exe").is_file() else None,
+            "marker": next((str(base / name) for name in
+                            ("WorkBuddy.exe", "WorkBuddy-app.exe", "CodeBuddy.exe", "CodeBuddy-app.exe")
+                            if (base / name).is_file()), None),
         }
 
     def describe_paths(self) -> dict:

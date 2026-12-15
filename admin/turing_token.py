@@ -119,7 +119,8 @@ def get_device_token(force: bool = False) -> str | None:
     try:
         out = subprocess.run(
             [node, str(_HELPER)],
-            capture_output=True, text=True, timeout=_RUN_TIMEOUT, env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=_RUN_TIMEOUT, env=env,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
     except Exception:
