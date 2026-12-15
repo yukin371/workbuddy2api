@@ -174,7 +174,7 @@ workbuddy2api/
 
 ## Windows 与 Android
 
-从 [GitHub Releases](https://github.com/xiaofan6ya/workbuddy2api/releases) 下载对应平台安装包及 SHA256 校验文件。
+从 [GitHub Releases](https://github.com/yukin371/workbuddy2api/releases) 下载对应平台安装包及 SHA256 校验文件。
 
 | 平台 | 使用方式 | 详细说明 |
 | --- | --- | --- |
@@ -194,7 +194,7 @@ Android 后台稳定运行需要允许通知、后台运行及取消电池优化
 安装 Docker Engine 和 Compose 插件后执行：
 
 ```bash
-git clone https://github.com/xiaofan6ya/workbuddy2api.git
+git clone https://github.com/yukin371/workbuddy2api.git
 cd workbuddy2api
 umask 077
 printf 'ADMIN_USERNAME=admin\nADMIN_PASSWORD=%s\nADMIN_JWT_SECRET=%s\n' "$(openssl rand -hex 16)" "$(openssl rand -hex 32)" > .env.docker
@@ -251,7 +251,7 @@ JDK、Android SDK 和 Gradle 只在构建 APK 时需要，版本和安装路径�
 先克隆仓库并进入项目目录，再创建虚拟环境：
 
 ```bash
-git clone https://github.com/xiaofan6ya/workbuddy2api.git
+git clone https://github.com/yukin371/workbuddy2api.git
 cd workbuddy2api
 python -m venv .venv
 # Linux/macOS
@@ -539,7 +539,8 @@ CC Switch 中对应填写 Anthropic 服务地址、后台 API Key 和模型。�
 | `ADMIN_POOL_MAX_IN_FLIGHT` | 单账号最大在途请求数，默认 `3` |
 | `ADMIN_POOL_MAX_ROTATE` / `ADMIN_POOL_MAX_TOTAL_ATTEMPTS` | 单请求的换号与总尝试次数上限，默认均为 `6` |
 | `ADMIN_POOL_RETRY_WINDOW` | 输出前重试窗口，默认 `90` 秒，不中断已经活跃的流 |
-| `ADMIN_SESSION_STICKY` / `ADMIN_SESSION_STICKY_TTL` | 会话粘性及空闲有效期，默认开启、`1800` 秒 |
+| `ADMIN_SESSION_STICKY` / `ADMIN_SESSION_STICKY_TTL` | 会话粘性及空闲有效期，默认开启、`86400` 秒 |
+| `ADMIN_DESENSITIZE_PRESERVE_PROMPTS` / `ADMIN_RESPONSES_PROJECTION` | 默认只零宽脱敏保留原提示词、Responses 关闭上下文投影；两者都会改写每轮前缀，非必要不要改动 |
 | `ADMIN_STREAM_CONNECT_TIMEOUT` / `ADMIN_STREAM_IDLE_TIMEOUT` | 上游连接与流静默超时，默认 `15` / `180` 秒 |
 | `ADMIN_STREAM_WRITE_TIMEOUT` / `ADMIN_STREAM_POOL_TIMEOUT` | 写请求与等待连接池超时，默认 `60` / `20` 秒 |
 | `ADMIN_KEEPALIVE_ENABLED` / `ADMIN_KEEPALIVE_HOURS` / `ADMIN_KEEPALIVE_ACCOUNT_GAP` | token 保活开关、执行整点及逐账号间隔 |

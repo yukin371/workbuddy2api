@@ -107,8 +107,25 @@ SCHEMA_KEEP_KEYS = {
 }
 
 
-def project_responses_chat_body(body: dict) -> tuple[dict, dict]:
-    """把 Responses 转出来的 Chat body 投影成更适合腾讯后端的最小上下文。"""
+def project_responses_chat_body(body: dict, mode: str | None = None) -> tuple[dict, dict]:
+    """把 Responses 转出来的 Chat body 投影成更适合腾讯后端的最小上下文。
+
+    ``mode``：
+      * ``off`` —— 原样返回（零改写，保留前缀缓存与完整 agent 能力）；
+      * ``conservative`` —— 强制保守投影；
+      * ``aggressive`` —— 强制激进压缩（旧默认自动判定路径）；
+      * ``None``/其它 —— 自动：看起来像 agentic CLI 才激进。
+    """
+    normalized = (mode or "").strip().lower()
+    if normalized == "off":
+        projected_tools = body.get("tools") or []
+        return body, {
+            "mode": "off",
+            "aggressive": False,
+            "original_messages": len(body.get("messages") or []),
+            "original_message_chars": _messages_size(list(body.get("messages") or [])),
+            "tools": len(projected_tools),
+        }
     projected = dict(body)
     messages = list(body.get("messages") or [])
     tools = list(body.get("tools") or [])
@@ -120,6 +137,10 @@ def project_responses_chat_body(body: dict) -> tuple[dict, dict]:
         projected["tools"] = []
 
     aggressive = _looks_like_agentic_cli(messages, tools)
+    if normalized == "aggressive":
+        aggressive = True
+    elif normalized == "conservative":
+        aggressive = False
     if not aggressive:
         projected["messages"] = _project_messages_conservative(messages)
         return projected, {

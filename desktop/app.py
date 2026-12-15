@@ -84,6 +84,9 @@ def configure_environment(base: Path) -> dict:
     if "converter_api_key" not in config:
         config["converter_api_key"] = "wb-" + secrets.token_urlsafe(32)
         atomic_json(file, config)
+    if "auto_update" not in config:
+        config["auto_update"] = False
+        atomic_json(file, config)
     os.environ.update({"WORKBUDDY_DESKTOP": "1", "WORKBUDDY_DESKTOP_DATA": str(base),
                        "ADMIN_DATABASE_URL": "sqlite:///" + (base / "workbuddy.db").as_posix(),
                        "ADMIN_GATEWAY_LIMIT_BACKEND": "memory", "ADMIN_HOST": "0.0.0.0",
@@ -182,6 +185,12 @@ class Bridge:
 
     def update_status(self):
         return self._controller.update_status()
+
+    def update_settings(self):
+        return self._controller.update_settings()
+
+    def set_auto_update(self, enabled):
+        return self._controller.set_auto_update(enabled)
 
     def retry_runtime(self):
         return self._controller.retry_runtime()
@@ -291,15 +300,46 @@ class DesktopAPI:
     def check_updates(self):
         result = self.updates.check()
         result.update(runtime=self.runtime_message, update=self.update_state,
-                      startup_prompt_handled=self.tray_startup_update_check)
+                      startup_prompt_handled=self.tray_startup_update_check,
+                      auto_update=self.auto_update_enabled())
         return result
 
+    def auto_update_enabled(self) -> bool:
+        return bool(self.config.get("auto_update", False))
+
+    def update_settings(self):
+        return {"auto_update": self.auto_update_enabled()}
+
+    def set_auto_update(self, enabled):
+        self.config["auto_update"] = bool(enabled)
+        atomic_json(self.base / "config.json", self.config)
+        return {"ok": True, "auto_update": self.auto_update_enabled()}
+
+    def _install_from_tray(self, latest):
+        response = self.download_update(latest["id"])
+        if response.get("error"):
+            self.tray.notify(response["error"])
+            return
+        while self.update_state.get("busy"):
+            if self.closing.wait(.25):
+                return
+        if self.update_state.get("ready") and not self.closing.is_set():
+            response = self.apply_update()
+            if response.get("error"):
+                self.tray.notify(response["error"])
+        else:
+            self.tray.notify(self.update_state.get("message") or "更新下载失败，请稍后重试")
+
     def _check_tray_startup_update(self):
-        """A tray-only launch checks too, without starting the API service."""
+        """Check for updates on startup; install automatically when the switch is on."""
         try:
             result = self.updates.check()
             latest = result.get("latest")
             if not result.get("available") or not latest or self.closing.is_set():
+                return
+            if self.auto_update_enabled() and getattr(sys, "frozen", False):
+                self.tray.notify(f"发现新版本 {latest['tag']}，正在自动更新…")
+                self._install_from_tray(latest)
                 return
             choice = ctypes.windll.user32.MessageBoxW(
                 None, f"发现新版本 {latest['tag']}（当前 v{VERSION}）。\n\n"
@@ -307,19 +347,7 @@ class DesktopAPI:
                 "WorkBuddy2API · 版本更新", 0x00010024)
             if choice != 6 or self.closing.is_set():  # IDYES
                 return
-            response = self.download_update(latest["id"])
-            if response.get("error"):
-                self.tray.notify(response["error"])
-                return
-            while self.update_state.get("busy"):
-                if self.closing.wait(.25):
-                    return
-            if self.update_state.get("ready") and not self.closing.is_set():
-                response = self.apply_update()
-                if response.get("error"):
-                    self.tray.notify(response["error"])
-            else:
-                self.tray.notify(self.update_state.get("message") or "更新下载失败，请稍后重试")
+            self._install_from_tray(latest)
         except Exception:
             logging.exception("Tray startup update check failed")
 
@@ -674,11 +702,12 @@ class DesktopAPI:
         self.teardown_backend()
 
 
-def run(tray_mode: bool = False):
+def run(tray_mode: bool = False, background: bool = False):
     """桌面向前端入口。
 
-    tray_mode: 双击 EXE 或开机自启时的默认路径 —— 只放托盘图标，不起服务、不开窗口，
-    由用户在右键菜单里决定何时启动。窗口模式（不开托盘）保持旧行为以兼容 --smoke-test。
+    tray_mode: 默认路径 —— 启动本地服务并打开工作台窗口，托盘常驻。
+    background: 开机自启（--tray）时只启动服务驻留托盘，不主动弹出窗口。
+    窗口模式（--no-tray）保留旧行为以兼容 --smoke-test。
     """
     if os.name != "nt":
         raise RuntimeError("桌面 EXE 支持 Windows 10/11 x64")
@@ -723,16 +752,21 @@ def run(tray_mode: bool = False):
                           icon=str(ROOT / "desktop/assets/app.ico"))
             return
 
-        # Tray mode: no window, no services - both start from the tray menu.
+        # Tray mode starts the service automatically on launch; the console
+        # window opens on manual launch and stays hidden for --tray autostart.
         # pywebview's GUI loop exits once every window is gone, so an invisible
         # 1x1 host window keeps the process resident between console sessions.
         threading.Thread(target=api._state_monitor, name="tray-state", daemon=True).start()
         webview.create_window("__tray_host__", html="<!doctype html><title></title>",
                               width=1, height=1, frameless=True, hidden=True)
-        tray.notify("WorkBuddy2API 已在托盘运行，右键图标启动服务。")
         api.tray_startup_update_check = True
         def start_tray_shell():
             api.retry_runtime()
+            if background:
+                tray.notify("WorkBuddy2API 已在托盘运行，正在启动服务…")
+                api.start()
+            else:
+                api.open_window()
             threading.Thread(target=api._check_tray_startup_update,
                              name="startup-update", daemon=True).start()
         webview.start(start_tray_shell, gui="edgechromium",

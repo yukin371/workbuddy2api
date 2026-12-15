@@ -493,11 +493,17 @@ def _desensitize_tool_value(value: Any, strip_metadata: bool = False):
 def desensitize_messages(messages: Iterable[dict],
                          roles: tuple[str, ...] = ("system",),
                          desensitize_harness_user: bool = False,
-                         compact_harness: bool = False) -> list[dict]:
+                         compact_harness: bool = False,
+                         preserve_prompts: bool = False) -> list[dict]:
     """对指定角色的消息文本做脱敏，返回新的 messages 列表（不修改原对象）。
 
     默认只处理 system 角色（合规模板集中地）。可选处理 developer，
     以及 Codex 注入的 harness user 上下文；真实用户输入保持原样。
+
+    ``preserve_prompts=True`` 时**只做零宽字符脱敏**，不压缩、不裁剪提示词：
+    保留客户端原始 system / runtime 块，模型能力与前缀缓存都不被打断
+    （适合追求上游 prompt cache 命中与完整 agent 行为的场景；审核误伤风险
+    由更完整的敏感词零宽化与指纹改写兜底）。
     """
     out: list[dict] = []
     for m in messages:
@@ -512,17 +518,23 @@ def desensitize_messages(messages: Iterable[dict],
         nm = dict(m)  # 浅拷贝，不污染调用方
         if should_desensitize:
             content = m.get("content")
-            compacted = _compact_harness_message(role, content) if compact_harness else None
+            compacted = None if preserve_prompts else (
+                _compact_harness_message(role, content) if compact_harness else None
+            )
             if compacted is not None:
                 nm["content"] = desensitize_text(compacted)
             elif isinstance(content, str):
-                nm["content"] = desensitize_text(_prune_runtime_fragments(role, content))
+                body = content if preserve_prompts else _prune_runtime_fragments(role, content)
+                nm["content"] = desensitize_text(body)
             elif isinstance(content, list):
                 new_blocks = []
                 for blk in content:
                     if isinstance(blk, dict) and blk.get("type") == "text":
                         nb = dict(blk)
-                        nb["text"] = desensitize_text(_prune_runtime_fragments(role, blk.get("text", "")))
+                        text = blk.get("text", "")
+                        if not preserve_prompts:
+                            text = _prune_runtime_fragments(role, text)
+                        nb["text"] = desensitize_text(text)
                         new_blocks.append(nb)
                     else:
                         new_blocks.append(blk)
@@ -535,7 +547,8 @@ def desensitize_body(body: dict, roles: tuple[str, ...] = ("system",),
                      desensitize_harness_user: bool = False,
                      desensitize_tools: bool = False,
                      compact_harness: bool = False,
-                     strip_tool_metadata: bool = False) -> dict:
+                     strip_tool_metadata: bool = False,
+                     preserve_prompts: bool = False) -> dict:
     """对请求体里的 messages / tools 做脱敏，返回新的 body（浅拷贝）。"""
     changed = False
     nb = dict(body)
@@ -545,6 +558,7 @@ def desensitize_body(body: dict, roles: tuple[str, ...] = ("system",),
             roles=roles,
             desensitize_harness_user=desensitize_harness_user,
             compact_harness=compact_harness,
+            preserve_prompts=preserve_prompts,
         )
         changed = True
     if desensitize_tools and body.get("tools"):

@@ -28,7 +28,8 @@ window.WBDesktop = (() => {
   };
   const link = (text, url) => {
     const el = element('a', text);
-    if (/^https:\/\/github\.com\/xiaofan6ya\/workbuddy2api\/releases(?:\/|$)/.test(url)) {
+    const base = (releases?.releases_url || '').replace(/\/$/, '');
+    if (url && base && (url === base || url.startsWith(`${base}/`))) {
       el.href = url; el.target = '_blank'; el.rel = 'noopener noreferrer';
     }
     return el;
@@ -53,7 +54,11 @@ window.WBDesktop = (() => {
       if (dialog?.open) render();
       if (startupRequested && !releases.startup_prompt_handled && releases.available && releases.latest) {
         const tag = releases.latest.tag;
-        if (!prompted.has(tag)) {
+        if (native && releases.auto_update && releases.latest.installable && !prompted.has(`auto:${tag}`)) {
+          prompted.add(`auto:${tag}`);
+          showUpdates(true);
+          autoInstall(releases.latest);
+        } else if (!prompted.has(tag)) {
           prompted.add(tag);
           showUpdates(true);
         }
@@ -70,8 +75,20 @@ window.WBDesktop = (() => {
     header.append(element('h2', startupPrompt ? '发现新版本' : '版本与更新'), button('关闭', () => dialog.close()));
     dialog.append(header, element('p', `当前版本 v${releases?.version || '…'} · 更新由你决定`, 'wb-update-meta'));
     if (releases?.error) dialog.append(element('p', releases.error, 'wb-update-meta'));
+    if (native) {
+      const toggle = element('label', undefined, 'wb-update-toggle');
+      const box = element('input'); box.type = 'checkbox'; box.checked = !!releases?.auto_update;
+      box.addEventListener('change', async () => {
+        try {
+          const result = await pywebview.api.set_auto_update(box.checked);
+          if (releases) releases.auto_update = !!result.auto_update;
+        } catch (error) { box.checked = !box.checked; }
+      });
+      toggle.append(box, element('span', '自动更新：启动时自动检查、下载并安装新版本'));
+      dialog.append(toggle);
+    }
     const actions = element('div', undefined, 'wb-update-actions');
-    actions.append(button('重新检查', () => check()), link('打开 Releases', 'https://github.com/xiaofan6ya/workbuddy2api/releases'));
+    actions.append(button('重新检查', () => check()), link('打开 Releases', releases?.releases_url || ''));
     const latest = releases?.latest;
     if (!native && latest?.asset) {
       actions.append(link(startupPrompt ? '立即更新' : window.WBMobile ? '下载最新版 APK' : '下载最新版 EXE', latest.asset.browser_download_url));
@@ -133,6 +150,21 @@ window.WBDesktop = (() => {
       element('p', `${row.tag} · ${row.date ? new Date(row.date).toLocaleString() : ''}`, 'wb-update-meta'),
       notes, link('查看此版本', row.url));
     return item;
+  }
+  async function autoInstall(latest) {
+    installRequested = true;
+    try {
+      const result = await pywebview.api.download_update(latest.id);
+      if (result.error) {
+        installRequested = false;
+        const status = document.getElementById('wbUpdateStatus');
+        if (status) status.textContent = result.error;
+      } else watchDownload();
+    } catch (error) {
+      installRequested = false;
+      const status = document.getElementById('wbUpdateStatus');
+      if (status) status.textContent = error.message;
+    }
   }
   function watchDownload() {
     clearInterval(poll);

@@ -97,6 +97,16 @@ class Settings:
     ANTHROPIC_DESENSITIZE = os.getenv("ADMIN_ANTHROPIC_DESENSITIZE", "1") != "0"
     # 配合上项：跳过 harness 压缩，只做零宽脱敏（保留 system 原文，误拦风险略高）
     ANTHROPIC_NO_COMPACT = os.getenv("ADMIN_ANTHROPIC_NO_COMPACT", "0") == "1"
+    #: 只做零宽脱敏与指纹改写，**不压缩/不裁剪/不替换**提示词与历史。
+    #: 默认开启：改写会改变发往上游的前缀，直接导致 prompt cache 失效并让
+    #: 第三方 agent（ZCode / Codex 等）丢失工具说明、环境与历史细节。
+    #: 仅在确实频繁命中 11128 内容审核、且能接受模型行为降级时才设 0。
+    DESENSITIZE_PRESERVE_PROMPTS = os.getenv("ADMIN_DESENSITIZE_PRESERVE_PROMPTS", "1") != "0"
+    #: /v1/responses 的上下文投影模式：
+    #:   off（默认）  原样透传 system / tools / 历史，保留前缀缓存与 agent 能力；
+    #:   conservative 只做保守清洗（保留多数消息）；
+    #:   aggressive   旧行为：替换 system、压缩历史与工具输出（会破坏缓存）。
+    RESPONSES_PROJECTION = (os.getenv("ADMIN_RESPONSES_PROJECTION", "off") or "off").strip().lower()
 
     # 计费：后端未回传 credits 时，按 total_tokens * 系数 / 1000 估算（系数单位为「每千 token 积分」）
     COST_PER_TOKEN = float(os.getenv("ADMIN_COST_PER_TOKEN", "0.01"))
@@ -143,7 +153,9 @@ class Settings:
     #: 上游前缀缓存不碎、多轮更快更省，且一次会话不在号池里逐轮跳号（拟人）。
     STICKY_ENABLED = os.getenv("ADMIN_SESSION_STICKY", "1") != "0"
     #: 会话绑定的空闲 TTL（秒），滚动续期，空闲即过期释放。
-    STICKY_TTL_SECONDS = int(os.getenv("ADMIN_SESSION_STICKY_TTL", "1800"))
+    #: 默认 24 小时：上游前缀缓存按账号隔离，30 分钟空闲就解绑会让长会话
+    #: 下一次请求换号并整段重算（实测 11 万 token 会话一次 miss 成本 ×13）。
+    STICKY_TTL_SECONDS = int(os.getenv("ADMIN_SESSION_STICKY_TTL", "86400"))
     #: 会话绑定 GC 周期（秒）。
     STICKY_GC_SECONDS = int(os.getenv("ADMIN_SESSION_STICKY_GC", "300"))
     #: 单请求最多换号次数（原实现硬编码 3，这里可配）。

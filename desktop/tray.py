@@ -166,6 +166,8 @@ class TrayController:
                     pystray.Menu.SEPARATOR,
                     pystray.MenuItem("打开日志目录", self._on_open_logs),
                     pystray.MenuItem("开机自启", self._on_autostart, checked=lambda _: autostart_enabled()),
+                    pystray.MenuItem("自动更新", self._on_auto_update,
+                                     checked=lambda _: bool(self.api.auto_update_enabled())),
                     pystray.Menu.SEPARATOR,
                     pystray.MenuItem("退出", self._on_quit),
                 ),
@@ -214,6 +216,12 @@ class TrayController:
     def _on_autostart(self, *_):
         was = autostart_enabled()
         set_autostart(not was)
+
+    def _on_auto_update(self, *_):
+        try:
+            self.api.set_auto_update(not bool(self.api.auto_update_enabled()))
+        except Exception:
+            logger.warning("切换自动更新失败", exc_info=True)
 
     def _on_quit(self, *_):
         # Return False from pywebview's closing handler and stop the loop, so the

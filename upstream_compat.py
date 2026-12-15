@@ -1178,6 +1178,126 @@ def normalize_prompt_templates(obj: dict) -> int:
     return count
 
 
+_UPSTREAM_IMAGE_BLOCK_TYPES = ("input_image", "image", "image_url")
+
+
+def _chat_image_block(block: dict) -> dict:
+    """把非 Chat 标准图片块归一为 ``{"type":"image_url","image_url":{"url":...}}``。
+
+    来源形态包括 Responses 的 ``input_image``（``image_url`` 字符串或对象、官方
+    CLI 的 ``image`` 字段）与 Anthropic 的 ``source``；无法解析出 URL 时退成
+    文本占位，至少不会因上游不认的 content type 整条 400（实测 code=11101）。
+    """
+    url = ""
+    iu = block.get("image_url")
+    if isinstance(iu, str):
+        url = iu
+    elif isinstance(iu, dict) and isinstance(iu.get("url"), str):
+        url = iu["url"]
+    if not url:
+        img = block.get("image")
+        if isinstance(img, str):
+            url = img
+        elif isinstance(img, dict) and isinstance(img.get("url"), str):
+            url = img["url"]
+    if not url and isinstance(block.get("url"), str):
+        url = block["url"]
+    if not url:
+        source = block.get("source")
+        if isinstance(source, dict):
+            st = source.get("type")
+            if st == "base64" and isinstance(source.get("data"), str) and source.get("data"):
+                media = source.get("media_type") or "image/png"
+                url = f"data:{media};base64,{source['data']}"
+            elif st == "url" and isinstance(source.get("url"), str):
+                url = source["url"]
+    if not url:
+        return {"type": "text", "text": "[image omitted]"}
+    image_url: dict = {"url": url}
+    detail = block.get("detail")
+    if isinstance(detail, str) and detail:
+        image_url["detail"] = detail
+    return {"type": "image_url", "image_url": image_url}
+
+
+def normalize_content_types(obj: dict) -> int:
+    """把消息 content 数组里的 Responses 风格块类型归一成上游 Chat 接受的类型。
+
+    上游 ``/v2/chat/completions`` 实测只认 ``text`` / ``image_url``：遇到
+    ``input_image`` 会整条 400（code=11101 "Parse message failed: unsupported
+    content type"），``input_text`` 同理不可依赖。这里做确定性归一：
+      * ``input_text`` / ``output_text`` → ``text``
+      * ``input_image`` / ``image`` / 字符串形态的 ``image_url`` → ``image_url``
+      * 工具消息若归一后仍无图片 → 折叠成字符串 content（兼容只收字符串的上游）
+    标准 ``text`` / ``image_url`` 形态原样不动（不影响已正常的多模态请求与缓存）。
+    返回被改写的消息条数；就地改写 obj。
+    """
+    messages = obj.get("messages")
+    if not isinstance(messages, list):
+        return 0
+    changed = 0
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        content = m.get("content")
+        if not isinstance(content, list):
+            continue
+        new_blocks: list = []
+        touched = False
+        has_image = False
+        for blk in content:
+            if not isinstance(blk, dict):
+                new_blocks.append(blk)
+                continue
+            btype = blk.get("type")
+            if btype in ("input_text", "output_text"):
+                nb = dict(blk)
+                nb["type"] = "text"
+                new_blocks.append(nb)
+                touched = True
+            elif btype in ("input_image", "image"):
+                nb = _chat_image_block(blk)
+                new_blocks.append(nb)
+                touched = True
+                if nb.get("type") == "image_url":
+                    has_image = True
+            elif btype == "image_url":
+                iu = blk.get("image_url")
+                if isinstance(iu, str):
+                    nb = dict(blk)
+                    nb["image_url"] = {"url": iu}
+                    if isinstance(blk.get("detail"), str) and blk.get("detail"):
+                        nb["image_url"]["detail"] = blk["detail"]
+                    new_blocks.append(nb)
+                    touched = True
+                    has_image = True
+                else:
+                    new_blocks.append(blk)
+                    if isinstance(iu, dict) and isinstance(iu.get("url"), str):
+                        has_image = True
+            else:
+                new_blocks.append(blk)
+        if not touched:
+            continue
+        changed += 1
+        if m.get("role") == "tool" and not has_image:
+            texts: list[str] = []
+            for nb in new_blocks:
+                if isinstance(nb, dict) and nb.get("type") == "text" and isinstance(nb.get("text"), str):
+                    texts.append(nb["text"])
+                elif isinstance(nb, str):
+                    texts.append(nb)
+                else:
+                    try:
+                        texts.append(json.dumps(nb, ensure_ascii=False))
+                    except Exception:
+                        texts.append(str(nb))
+            m["content"] = "".join(texts)
+        else:
+            m["content"] = new_blocks
+    return changed
+
+
 def normalize_harness_body(obj: dict) -> dict:
     """所有客户端共用的最小上游兼容处理，按请求内容而非客户端名称判断。
 
@@ -1193,15 +1313,17 @@ def normalize_harness_body(obj: dict) -> dict:
          compat.supportsDeveloperRole=false」时就会发 developer，
          于是 DeepSeek Harness 一开思考就整条被拒。
       2. 孤儿 tool_call 清理（安全网，防 11148）。
-      3. 身份声明句式归一（保留客户端名称，不依赖可选脱敏）。
-      4. 固定模板归一（全局去掉主分支说明中的已知不兼容括号注释）。
+      3. 内容块类型归一（input_text/input_image → text/image_url，防 11101）。
+      4. 身份声明句式归一（保留客户端名称，不依赖可选脱敏）。
+      5. 固定模板归一（全局去掉主分支说明中的已知不兼容括号注释）。
 
-    返回 roles / orphans / identity / templates 改写统计，
+    返回 roles / orphans / content_types / identity / templates 改写统计，
     obj 就地改写，调用方原样发送即可。
     """
     return {
         "roles": normalize_roles(obj),
         "orphans": cleanup_orphan_tool_calls(obj),
+        "content_types": normalize_content_types(obj),
         "identity": normalize_harness_identity(obj),
         "templates": normalize_prompt_templates(obj),
     }
@@ -1233,6 +1355,7 @@ def prepare_upstream_body(obj: dict, *, sanitize: bool = False,
         obj["stream_options"] = {"include_usage": True}
 
     normalize_roles(obj)
+    normalize_content_types(obj)
     normalize_harness_identity(obj)
     normalize_prompt_templates(obj)
     normalize_tool_choice(obj)

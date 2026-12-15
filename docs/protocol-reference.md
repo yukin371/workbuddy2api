@@ -84,7 +84,7 @@ DeepSeek 手动入口仅在本期未截止、`active=true`、`claimed=false` 且
 
 把 **WorkBuddy / CodeBuddy（腾讯代码助手）** 的桌面端登录态，转成你本机 / 局域网可直接使用的 **OpenAI / Anthropic 兼容 API**，并提供一个 **多账号代理共享 + 自动化运营平台**。
 
-**Windows 桌面版**：下载 [Releases](https://github.com/xiaofan6ya/workbuddy2api/releases) 中的 EXE，双击直接进入，无需配置 Python、MySQL 或后台登录。内置项目依赖，自动准备 Node/WebView2，支持检查更新与选择升级。构建、数据目录与发布说明见 [desktop/README.md](../desktop/README.md)。
+**Windows 桌面版**：下载 [Releases](https://github.com/yukin371/workbuddy2api/releases) 中的 EXE，双击直接进入，无需配置 Python、MySQL 或后台登录。内置项目依赖，自动准备 Node/WebView2，支持检查更新与选择升级。构建、数据目录与发布说明见 [desktop/README.md](../desktop/README.md)。
 
 **Android 本地版**：在 ARM64 手机上独立运行 Python 后端与 SQLite，通过手机号登录或浏览器 `/join` 授权添加账号。同机 API 地址默认 `http://127.0.0.1:8790/v1`，不包含扫描本机、完整客户端参数编辑页面或拆包工具，设置页可导入并启用电脑导出的客户端参数。构建与后台运行说明见 [android/README.md](../android/README.md)。
 
@@ -151,7 +151,7 @@ Windows 下载新版 EXE，或通过客户端更新入口升级；安卓下载 A
 安装 Docker Engine 与 Compose 插件后，在 Linux 执行：
 
 ```bash
-git clone https://github.com/xiaofan6ya/workbuddy2api.git
+git clone https://github.com/yukin371/workbuddy2api.git
 cd workbuddy2api
 umask 077
 printf 'ADMIN_USERNAME=admin\nADMIN_PASSWORD=%s\nADMIN_JWT_SECRET=%s\n' "$(openssl rand -hex 16)" "$(openssl rand -hex 32)" > .env.docker
@@ -526,7 +526,7 @@ WORKBUDDY_VERSION              # 默认 2.0.0
 
 - `ADMIN_POOL_MAX_IN_FLIGHT`（默认 `3`，`0`=不限）—— 单账号最大在途请求数
 - `ADMIN_POOL_MAX_ROTATE`（默认 `3`）—— 单请求最多换号次数
-- `ADMIN_SESSION_STICKY`（默认 `1`）· `ADMIN_SESSION_STICKY_TTL`（1800）· `ADMIN_SESSION_STICKY_GC`（300）
+- `ADMIN_SESSION_STICKY`（默认 `1`）· `ADMIN_SESSION_STICKY_TTL`（86400，滚动续期；过短会让长会话闲置后换号、整段缓存重算）· `ADMIN_SESSION_STICKY_GC`（300）
 - `ADMIN_POOL_SOFT_RATE` / `ADMIN_POOL_SOFT_RATE_MAX`（600 / 7200）—— 429 冷却基数与封顶
 - `ADMIN_POOL_MAX_ROTATE`（默认 `6`）—— 单请求最多换号次数。**注意取舍**：`transport` 类失败
   （如上游流静默）每个账号要等满 `STREAM_IDLE_TIMEOUT`（180s）才失败，调大它会线性拉长最坏等待
@@ -546,6 +546,8 @@ Anthropic 端点（`/v1/messages`）相关：
 - `ADMIN_ANTHROPIC_MODEL_OPUS` / `ADMIN_ANTHROPIC_MODEL_SONNET` / `ADMIN_ANTHROPIC_MODEL_HAIKU` —— Claude 的模型名按这三个档次映射到白名单模型，默认 `deepseek-v4-pro` / `glm-5.2` / `glm-5.3-flash`。**不要设成 `auto`**：本后台的 `auto` 语义是「取第一个启用的模型」，在 20+ 个模型里可能挑到不适合写代码的，甚至图像模型。
 - `ADMIN_ANTHROPIC_DESENSITIZE`（默认 `1`）—— harness 脱敏开关，见 §6 说明，**关掉基本发不出去**
 - `ADMIN_ANTHROPIC_NO_COMPACT`（默认 `0`）—— 只做零宽脱敏、跳过 harness 压缩
+- `ADMIN_DESENSITIZE_PRESERVE_PROMPTS`（默认 `1`）—— 只做零宽脱敏与指纹串改写，不压缩/剪枝提示词与历史（保住前缀缓存与 agent 指令）；设 `0` 回到旧压缩路径
+- `ADMIN_RESPONSES_PROJECTION`（默认 `off`）—— Responses 上下文投影；`off` 原样透传，`conservative` / `aggressive` 仅在审核误拦严重时作为降级手段（会改写前缀、破坏缓存）
 
 内嵌 `/gw` 网关相关：
 
@@ -1641,6 +1643,11 @@ codex --profile workbuddy "你的任务描述"
 - Base URL：`http://127.0.0.1:8790/v1`（共享平台）或 `:8787/v1`（本机直连）
 - API Key：留空，或填启动时 `--api-key` / 后台创建的 `wb-...` Key
 - 模型名：`glm-5.2` / `deepseek-v4-pro` / `kimi-k2.7` / `auto` 等
+- **多模态/图片内容块**：上游 `/v2/chat/completions` 只接受 Chat 的 `text` /
+  `image_url`。`/v1/responses` 的 `input_image`（含 `function_call_output` 里的
+  图片数组）及 `input_text` 会被适配层转成 `image_url` / `text`；`/v1/chat/completions`
+  等入口也有一层兜底归一。直接把这些 Responses 风格块送到上游会得到
+  `400 code=11101 "Parse message failed: unsupported content type"`。
 
 ```bash
 curl -N http://127.0.0.1:8790/v1/chat/completions \
@@ -1863,8 +1870,27 @@ workbuddy2api/
    逐轮跳号是很容易被识别的批量特征。
 
 会话键优先级：`metadata.conversation_id` → `metadata.conversationId` → `conversation_id`
-→ `conversationId` → `prompt_cache_key`；OpenAI 兼容协议没有这些字段时，用
-**首条 user 消息的 sha256** 兜底（会话内历史不断追加而首条恒定 → 同会话恒同键）。
+→ `conversationId` → `prompt_cache_key`；没有这些字段时，取**请求头里的会话 ID**
+（`X-Session-Id` / `X-Conversation-Id` / `X-Thread-Id` / `X-Chat-Id` /
+`x-claude-code-session-id` / `x-opencode-session` / `session_id` 等，仅本地用于粘性路由、
+**不转发上游**）；仍没有才用**内容指纹兜底**：先按**首条 user 消息的 sha256**
+（键 `d-…`，会话内历史不断追加而首条恒定 → 同会话恒同键）。若历史里已经出现
+assistant 回复——包括只带 `tool_calls`、正文为空的回复——则把**首条 assistant
+回复的可回放签名**（正文 + tool_calls 的 id/name/arguments + Anthropic `tool_use`
+块）并入指纹得到 `da-…`（**不含** `reasoning_content`，部分客户端回放时会丢弃或
+重写思考内容，纳入会导致下一轮换键）。同一会话的首条 assistant 写入历史后固定
+不变 → 后续轮次键稳定；两个首条提示词相同的并行会话，回复几乎不可能逐字相同
+→ 自然分键。`x-request-id` / `x-trace-id` / `x-query-id` 这类逐请求、逐轮的 ID
+不参与识别。
+
+> 为什么要有请求头这一层：ZCode 等 agent 在每个模型请求上都带同一个 `X-Session-Id`，
+> 但不发 `prompt_cache_key`。只靠首条 user 文本时，两个并行会话若首条提示词相同就会
+> 落到同一个粘性键与同一个账号上，互相占用在途名额、更快撞到该账号的模型限额
+> （6004/14003）。走请求头识别后，并行会话各自绑定、按负载分散到不同账号，
+> 同一会话跨轮次仍保持同一个键与同一账号（前缀缓存不碎）。既无会话头也无会话字段
+> 的客户端由 `da-…` 内容指纹兜底；从 `d-…`（尚无回复）切到 `da-…`（首条回复入历史）
+> 时，粘性路由以 `adopt_alias` **一次性继承**上一轮账号（迁移后旧键删除），避免白付
+> 一次整段重算；第二个并行会话到来时旧键已被认领，只能重新选号，从而自然分开。
 
 > 刻意**不**把 `metadata.user_id` 当粘性键：它的粒度太粗，会把一个用户的所有并行
 > 对话钉到同一个账号上，远粗于上游「对话级」的缓存边界。

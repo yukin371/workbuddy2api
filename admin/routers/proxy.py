@@ -38,6 +38,7 @@ from upstream_compat import (
     cleanup_orphan_tool_calls,
     validate_tool_pairing,
     normalize_harness_body,
+    sanitize_messages,
 )
 
 HTTP_LIMITS = backend.HTTP_LIMITS
@@ -159,6 +160,9 @@ def _normalize_harness_body(chat_body: dict) -> dict:
             _logger.info("[harness-compat] role developer -> system，改写 %d 条", stats["roles"])
         if stats.get("identity"):
             _logger.info("[harness-compat] 身份声明句式归一 %d 处", stats["identity"])
+        if stats.get("content_types"):
+            _logger.info("[harness-compat] 内容块类型归一 %d 条消息（input_image/input_text → image_url/text）",
+                         stats["content_types"])
         if stats.get("templates"):
             _logger.info("[harness-compat] 固定模板归一 %d 处", stats["templates"])
         if stats.get("orphans"):
@@ -212,17 +216,26 @@ def _desensitize_chat_body(chat_body: dict) -> dict:
         return chat_body
     try:
         raw_len = len(json.dumps(chat_body, ensure_ascii=False))
+        preserve = bool(getattr(settings, "DESENSITIZE_PRESERVE_PROMPTS", True))
         out = desensitize_body(
             chat_body,
             roles=("system", "developer"),
             desensitize_harness_user=True,
             desensitize_tools=True,
-            compact_harness=not settings.ANTHROPIC_NO_COMPACT,
+            compact_harness=(not preserve) and (not settings.ANTHROPIC_NO_COMPACT),
             strip_tool_metadata=False,
+            preserve_prompts=preserve,
         )
-        _logger.info("harness 脱敏 %d -> %d 字节（compact=%s）",
+        # 指纹/反探测串（x-anthropic-billing-header、"You are Claude Code" 等）
+        # 做语义不变的替换（不是压缩），补齐 desensitize 词表之外的审核特征。
+        if preserve:
+            try:
+                sanitize_messages(out)
+            except Exception as e:
+                _logger.debug("harness 指纹改写跳过：%s", e)
+        _logger.info("harness 脱敏 %d -> %d 字节（preserve=%s compact=%s）",
                      raw_len, len(json.dumps(out, ensure_ascii=False)),
-                     not settings.ANTHROPIC_NO_COMPACT)
+                     preserve, (not preserve) and (not settings.ANTHROPIC_NO_COMPACT))
         return out
     except Exception as e:
         _logger.warning("harness 脱敏失败，按原样发送：%s", e)
@@ -334,11 +347,14 @@ def _upstream_extra_headers(request: Request, purpose: str = "conversation",
     return h
 
 
-def _session_headers(body: dict, uid: str) -> dict:
+def _session_headers(body: dict, uid: str, session_key: str = "") -> dict:
     """构造会话头族（对话 ID / 对话轮级聚合主键 / 消息级 ID / 链路追踪）。
 
     调用方在**轮转循环外**生成一次、循环内复用，保证换号重试时上游看到的是
     同一次对话轮，而不是 N 个并发会话。
+
+    ``session_key`` 是调用方已算好的粘性键（可能来自请求头 X-Session-Id），
+    用于根请求 ID/追踪的会话维度，避免首条提示词相同的并行会话共享同一上游根。
 
     链路头族（依据官方客户端 CLI 的 `injectOtelSpanHeaders`，见逆向报告
     `workbuddy-auth-protocol-report.md`）—— 官方在**每次模型请求**上都会注入
@@ -361,7 +377,7 @@ def _session_headers(body: dict, uid: str) -> dict:
     # A turn signature alone (e.g. u2:hash('continue')) collides across
     # independent conversations. Keep tool rounds/retries grouped within their
     # conversation without merging parallel chats into the same upstream root.
-    session = conv_id or pool.fallback_session_key(body)
+    session = conv_id or session_key or pool.fallback_session_key(body)
     rk = json.dumps([session, turn], ensure_ascii=False) if session and turn else session
     if rk:
         digest = hashlib.sha256(rk.encode("utf-8", "replace")).hexdigest()
@@ -2578,8 +2594,9 @@ async def chat_completions(
     # 会话粘性键与会话头族在**轮转循环外**算一次，循环内所有尝试复用同一份：
     # 换号重试若换了会话 ID，上游看到的是 N 个并发会话而不是一次对话的一次重试。
     # 先按原始 body 取会话键，再脱敏 —— 零宽字符不应改变会话身份。
-    sticky_key = pool.session_key_for(body)
-    session_hdr = _session_headers(body, "")
+    sticky_key = pool.session_key_for(body, request.headers)
+    sticky_key = pool.adopt_sticky_alias(sticky_key, body)
+    session_hdr = _session_headers(body, "", sticky_key)
     await _blocking_call(release_connection, db)
     # 所有客户端共用的内容兼容：role developer → system、身份/固定模板归一、
     # 清孤儿 tool_call；保留上游接受的归因字段与会话粘性键。
@@ -3054,7 +3071,16 @@ async def responses_proxy(
         return JSONResponse(status_code=400,
                             content={"error": {"message": f"请求转换失败：{e}", "type": "invalid_request"}})
 
-    chat_body, _stats = project_responses_chat_body(chat_body)
+    # 上下文投影默认关闭（ADMIN_RESPONSES_PROJECTION=off）：投影会改写 system、
+    # 压缩历史与工具输出，每一轮都改变发往上游的前缀 —— 既打断 prompt cache，
+    # 也让 ZCode/Codex 等 agent 丢失工具结果与运行指令。需要时显式开启
+    # conservative / aggressive 作为审核拦截严重时的降级手段。
+    proj_mode = (getattr(settings, "RESPONSES_PROJECTION", "off") or "off").strip().lower()
+    if proj_mode in ("aggressive", "conservative"):
+        chat_body, _stats = project_responses_chat_body(chat_body, mode=proj_mode)
+        _logger.info("responses 上下文投影 mode=%s stats=%s", proj_mode, _stats)
+    else:
+        proj_mode = "off"
     chat_body.setdefault("model", "auto")
     chat_body["stream"] = True
     opts = dict(chat_body.get("stream_options") or {})
@@ -3082,8 +3108,9 @@ async def responses_proxy(
     # 会话粘性键与会话头族：在轮转循环外算一次，循环内所有尝试复用同一份
     # （换号重试若换了会话 ID，上游看到的是 N 个并发会话而非一次对话的一次重试）。
     # 先按原始 chat_body 取会话键，再脱敏 —— 零宽字符不应改变会话身份。
-    sticky_key = pool.session_key_for(chat_body)
-    session_hdr = _session_headers(chat_body, "")
+    sticky_key = pool.session_key_for(chat_body, request.headers)
+    sticky_key = pool.adopt_sticky_alias(sticky_key, chat_body)
+    session_hdr = _session_headers(chat_body, "", sticky_key)
     await _blocking_call(release_connection, db)
     # 第三方 harness 兼容：Responses 入口同样可能带 role: developer
     # （Codex 用它承载 system 级指令），不归一就会被上游 11128 整条拒掉。
@@ -3562,8 +3589,9 @@ async def anthropic_messages(
     # 这里用**原始 payload** 而非转换后的 chat_body：Anthropic 协议的
     # `metadata.user_id` 只在原 payload 里，用它才能正确触发「已声明用户维度
     # 则不借首条 prompt 建立粘性」的抑制规则。
-    sticky_key = pool.session_key_for(payload)
-    session_hdr = _session_headers(payload if isinstance(payload, dict) else {}, "")
+    sticky_key = pool.session_key_for(payload, request.headers)
+    sticky_key = pool.adopt_sticky_alias(sticky_key, payload if isinstance(payload, dict) else {})
+    session_hdr = _session_headers(payload if isinstance(payload, dict) else {}, "", sticky_key)
     await _blocking_call(release_connection, db)
 
     if not client_wants_stream:

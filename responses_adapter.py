@@ -102,6 +102,15 @@ def responses_request_to_chat(body: dict) -> dict:
     if "model" in body:
         chat["model"] = body["model"]
 
+    # 会话/缓存路由字段：原样透传，不能丢。
+    #   * prompt_cache_key 是 OpenAI 的前缀缓存键，也是 pool.session_key_for()
+    #     的会话粘性键 —— 丢掉它，Responses 客户端每轮都会被当成新会话，
+    #     进而可能换号、上游也无法按缓存键路由；
+    #   * metadata 同样可能携带 conversation_id 等稳定会话标识。
+    for key in ("prompt_cache_key", "metadata", "user"):
+        if key in body and key not in chat:
+            chat[key] = body[key]
+
     # tools — Responses 和 Chat 的 function tool 格式略有不同
     tools = body.get("tools")
     if tools:
@@ -138,6 +147,32 @@ def responses_request_to_chat(body: dict) -> dict:
     return chat
 
 
+def _extract_reasoning_text(item: dict) -> str:
+    """从 Responses reasoning item 中提取可回放的思考文本（无明文时返回空串）。
+
+    兼容两种形态：``summary: [{"type": "summary_text", "text": ...}]`` 与
+    ``content: [{"type": "reasoning_text", "text": ...}]``；只有 encrypted_content
+    时无法还原明文，直接跳过，不伪造空字符串。
+    """
+    parts: list[str] = []
+    for key in ("summary", "content"):
+        value = item.get(key)
+        if isinstance(value, str):
+            if value:
+                parts.append(value)
+        elif isinstance(value, list):
+            for part in value:
+                if isinstance(part, dict):
+                    text = part.get("text") or part.get("summary_text")
+                    if isinstance(text, str) and text:
+                        parts.append(text)
+                elif isinstance(part, str) and part:
+                    parts.append(part)
+    if not parts and isinstance(item.get("text"), str) and item["text"]:
+        parts.append(item["text"])
+    return "".join(parts)
+
+
 def _convert_input_items(items: list) -> list[dict]:
     """将 Responses API 的 input 数组转换为 Chat messages。
 
@@ -148,20 +183,27 @@ def _convert_input_items(items: list) -> list[dict]:
       - {"type": "function_call_output", ...}         → tool 角色
     """
     messages: list[dict] = []
-    # 临时缓存：合并相邻的 assistant message 和 function_call
+    # 临时缓存：合并相邻的 assistant message / function_call / reasoning item
     pending_assistant_content: str | None = None
     pending_tool_calls: list[dict] = []
+    pending_reasoning: list[str] = []
 
     def _flush_assistant():
-        nonlocal pending_assistant_content, pending_tool_calls
+        nonlocal pending_assistant_content, pending_tool_calls, pending_reasoning
         if pending_assistant_content is not None or pending_tool_calls:
             msg: dict[str, Any] = {"role": "assistant",
                                    "content": pending_assistant_content or ""}
             if pending_tool_calls:
                 msg["tool_calls"] = pending_tool_calls[:]
+            reasoning = "".join(pending_reasoning)
+            if reasoning:
+                # DeepSeek 多轮要求历史 assistant 带回 reasoning_content，
+                # 否则思维链静默失效；且客户端回放的思考内容也是前缀缓存的一部分。
+                msg["reasoning_content"] = reasoning
             messages.append(msg)
             pending_assistant_content = None
             pending_tool_calls.clear()
+        pending_reasoning.clear()
 
     for item in items:
         if not isinstance(item, dict):
@@ -169,6 +211,19 @@ def _convert_input_items(items: list) -> list[dict]:
 
         item_type = item.get("type")
         role = item.get("role", "")
+
+        # reasoning item（Responses 输出的思考摘要，客户端下一轮回放）：
+        # 挂到相邻的 assistant 消息上，不能直接忽略 —— 忽略会让模型丢失上一轮思考，
+        # 也会让发往上游的 assistant 历史与上一轮生成的内容不一致（前缀缓存必失）。
+        if item_type == "reasoning":
+            # 若前面已经攒了一组 assistant 内容，先落盘，再开新一组，
+            # 避免把「下一轮」的思考挂到上一轮消息上。
+            if pending_assistant_content is not None or pending_tool_calls:
+                _flush_assistant()
+            text = _extract_reasoning_text(item)
+            if text:
+                pending_reasoning.append(text)
+            continue
 
         # 简单消息 {"role": "user", "content": "..."}
         if item_type is None and role in ("user", "system", "developer"):
@@ -188,7 +243,10 @@ def _convert_input_items(items: list) -> list[dict]:
 
         # assistant 消息（来自前一轮输出）
         if item_type == "message" and role == "assistant":
-            _flush_assistant()
+            # 只有已有待落盘的 assistant 内容/tool_calls 才 flush；
+            # 无 pending 时不能调用 _flush_assistant（会清掉刚收到的 reasoning）。
+            if pending_assistant_content is not None or pending_tool_calls:
+                _flush_assistant()
             content_parts = item.get("content", [])
             text = _extract_output_text(content_parts) if isinstance(content_parts, list) else str(content_parts)
             pending_assistant_content = text
@@ -196,7 +254,8 @@ def _convert_input_items(items: list) -> list[dict]:
 
         # 简单 role=assistant（无 type 标记）
         if item_type is None and role == "assistant":
-            _flush_assistant()
+            if pending_assistant_content is not None or pending_tool_calls:
+                _flush_assistant()
             content = _extract_content(item.get("content", ""))
             pending_assistant_content = content
             continue
@@ -221,7 +280,7 @@ def _convert_input_items(items: list) -> list[dict]:
             messages.append({
                 "role": "tool",
                 "tool_call_id": item.get("call_id", ""),
-                "content": item.get("output", ""),
+                "content": _convert_tool_output(item.get("output", "")),
             })
             continue
 
@@ -235,22 +294,138 @@ def _convert_input_items(items: list) -> list[dict]:
     return messages
 
 
-def _extract_content(content) -> str:
-    """提取 content（可能是 str / list[{type,text}]）。"""
+#: Responses 里承载图片的块类型（上游 chat/completions 只认 image_url）。
+_IMAGE_BLOCK_TYPES = ("input_image", "image_url", "image")
+
+
+def _chat_image_part(block: dict) -> dict | None:
+    """把 Responses 的图片块转成 Chat Completions 的 image_url 块。
+
+    Responses 的形态有几种：
+      * ``{"type": "input_image", "image_url": "data:image/png;base64,..."}``
+      * ``{"type": "input_image", "image_url": {"url": "..."}, "detail": "high"}``
+      * 官方 CLI 的 ``{"type": "input_image", "image": "data:..."}``
+    拿不到可用 URL（例如只有 ``file_id``）时返回 None，由调用方决定占位文本。
+    """
+    url = ""
+    iu = block.get("image_url")
+    if isinstance(iu, str):
+        url = iu
+    elif isinstance(iu, dict) and isinstance(iu.get("url"), str):
+        url = iu["url"]
+    if not url:
+        img = block.get("image")
+        if isinstance(img, str):
+            url = img
+        elif isinstance(img, dict) and isinstance(img.get("url"), str):
+            url = img["url"]
+    if not url and isinstance(block.get("url"), str):
+        url = block["url"]
+    if not url:
+        return None
+    image_url: dict[str, Any] = {"url": url}
+    detail = block.get("detail")
+    if isinstance(detail, str) and detail:
+        image_url["detail"] = detail
+    return {"type": "image_url", "image_url": image_url}
+
+
+def _extract_content(content):
+    """提取消息 content：纯文本仍返回 str，含图片时返回 Chat content blocks 数组。
+
+    纯文本路径保持原来的字符串形态（不无故把历史前缀改成数组，避免白失一次
+    前缀缓存）；一旦出现图片块，返回 ``[{"type":"text",...}, {"type":"image_url",...}]``。
+    """
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        parts = []
+        parts: list[dict] = []
+        texts: list[str] = []
+        has_image = False
         for p in content:
             if isinstance(p, dict):
-                if p.get("type") in ("input_text", "text"):
-                    parts.append(p.get("text", ""))
-                elif p.get("type") == "output_text":
-                    parts.append(p.get("text", ""))
+                ptype = p.get("type")
+                if ptype in ("input_text", "text", "output_text"):
+                    text = p.get("text", "")
+                    text = text if isinstance(text, str) else str(text)
+                    parts.append({"type": "text", "text": text})
+                    texts.append(text)
+                elif ptype in _IMAGE_BLOCK_TYPES:
+                    img = _chat_image_part(p)
+                    if img is not None:
+                        parts.append(img)
+                        has_image = True
             elif isinstance(p, str):
-                parts.append(p)
-        return "".join(parts) or str(content)
+                parts.append({"type": "text", "text": p})
+                texts.append(p)
+        if has_image:
+            return parts
+        return "".join(texts)
     return str(content)
+
+
+def _convert_tool_output(output):
+    """转换 function_call_output.output：文本保持 str，含图片转为 content blocks。
+
+    Responses 允许 output 是「字符串」或「input content 块数组」（文本 + 图片）。
+    上游 chat/completions 不认 Responses 的 ``input_text`` / ``input_image`` 块类型
+    （实测 400 code=11101 "unsupported content type"），必须转成 ``text`` /
+    ``image_url``；纯文本数组折叠成字符串，兼容只接受字符串 content 的工具消息。
+    """
+    if isinstance(output, str):
+        return output
+    if output is None:
+        return ""
+    if isinstance(output, list):
+        parts: list[dict] = []
+        texts: list[str] = []
+        has_image = False
+        for p in output:
+            if isinstance(p, str):
+                parts.append({"type": "text", "text": p})
+                texts.append(p)
+                continue
+            if not isinstance(p, dict):
+                continue
+            ptype = p.get("type")
+            if ptype in ("input_text", "text", "output_text"):
+                text = p.get("text", "")
+                text = text if isinstance(text, str) else str(text)
+                parts.append({"type": "text", "text": text})
+                texts.append(text)
+            elif ptype in _IMAGE_BLOCK_TYPES:
+                img = _chat_image_part(p)
+                if img is not None:
+                    parts.append(img)
+                    has_image = True
+                else:
+                    parts.append({"type": "text", "text": "[image omitted]"})
+                    texts.append("[image omitted]")
+            else:
+                # 未知结构化块：序列化为文本，既不丢信息也不把上游不认的 type 送上去
+                try:
+                    text = json.dumps(p, ensure_ascii=False)
+                except Exception:
+                    text = str(p)
+                parts.append({"type": "text", "text": text})
+                texts.append(text)
+        if has_image:
+            return parts
+        return "".join(texts)
+    if isinstance(output, dict):
+        ptype = output.get("type")
+        if ptype in ("input_text", "text", "output_text") and isinstance(output.get("text"), str):
+            return output["text"]
+        if ptype in _IMAGE_BLOCK_TYPES:
+            img = _chat_image_part(output)
+            if img is not None:
+                return [img]
+            return "[image omitted]"
+        try:
+            return json.dumps(output, ensure_ascii=False)
+        except Exception:
+            return str(output)
+    return str(output)
 
 
 def _extract_output_text(content_parts: list) -> str:

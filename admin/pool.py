@@ -422,6 +422,37 @@ class StickyRouter:
         with self._lock:
             self._bind[key] = (uid, time.monotonic())
 
+    def adopt_alias(self, key: str, alias: str) -> str | None:
+        """把 alias 键上的绑定一次性迁移给新键 key（同一会话换键时的继承）。
+
+        场景：无会话标识的客户端第一轮只有首条 user（键 ``d-…``），第二轮历史
+        里出现 assistant 回复（内容指纹升级为 ``da-…``）。若直接按新键重新选号，
+        会话会平白换号、整段前缀缓存重建。这里在 key 尚未绑定时，把 alias 的
+        绑定（账号 + 活跃时间）迁移过来，让同一会话保持同一账号。
+
+        迁移是原子的：alias 一旦被某个会话认领即删除；之后首条提示词相同的
+        第二个并行会话带着自己的 ``da-…`` 到来时 alias 已不存在 → 重新选号，
+        自然与第一个会话分开。key 已有有效绑定时不覆盖（只返回既有 uid）。
+        """
+        if not self._enabled or not key or not alias or key == alias:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            ent = self._bind.get(key)
+            if ent is not None:
+                if now - ent[1] <= self._ttl:
+                    self._bind[key] = (ent[0], now)
+                    return ent[0]
+                self._bind.pop(key, None)
+            old = self._bind.pop(alias, None)
+            if old is None:
+                return None
+            uid, last = old
+            if now - last > self._ttl:
+                return None
+            self._bind[key] = (uid, now)
+            return uid
+
     def unbind(self, key: str) -> bool:
         """解除绑定（请求失败时调用，让该会话下次重新分配）。"""
         if not key:
@@ -666,35 +697,121 @@ def extract_session_key(body: dict) -> str:
     return ""
 
 
+def _first_user_text(body: dict) -> str:
+    """取历史中第一条 user 消息的纯文本；没有则返回空串。"""
+    if not isinstance(body, dict):
+        return ""
+    msgs = body.get("messages")
+    if not isinstance(msgs, list):
+        return ""
+    for m in msgs:
+        if isinstance(m, dict) and m.get("role") == "user":
+            return _text_of(m.get("content")).strip()
+    return ""
+
+
+def _assistant_signature(m: dict) -> str:
+    """提取一条 assistant 消息里「会被客户端原样回放」的稳定签名。
+
+    纳入字段：正文文本 + tool_calls（id/name/arguments）+ Anthropic 的
+    tool_use 类内容块。**不纳入** reasoning_content / 思考块：部分客户端
+    回放历史时会丢弃或重写思考内容，把它算进指纹会让同一会话下一轮就换键。
+    """
+    parts: list[str] = []
+    text = _text_of(m.get("content")).strip()
+    if text:
+        parts.append(text)
+    content = m.get("content")
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict) and block.get("type") in (
+                    "tool_use", "function_call", "tool_call"):
+                try:
+                    parts.append(json.dumps(block, ensure_ascii=False, sort_keys=True))
+                except Exception:
+                    pass
+    tool_calls = m.get("tool_calls")
+    if isinstance(tool_calls, list):
+        for tc in tool_calls:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+            name = fn.get("name") if isinstance(fn.get("name"), str) else ""
+            args = fn.get("arguments")
+            if not isinstance(args, str):
+                try:
+                    args = json.dumps(args, ensure_ascii=False, sort_keys=True) if args is not None else ""
+                except Exception:
+                    args = ""
+            tcid = tc.get("id") if isinstance(tc.get("id"), str) else ""
+            parts.append(f"{tcid}\x1f{name}\x1f{args}")
+    return "\n".join(parts)
+
+
+def _first_assistant_signature(body: dict) -> str:
+    """取首条 user 之后第一条带可回放签名的 assistant 消息。"""
+    if not isinstance(body, dict):
+        return ""
+    msgs = body.get("messages")
+    if not isinstance(msgs, list):
+        return ""
+    seen_user = False
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        if role == "user":
+            seen_user = True
+            continue
+        if seen_user and role == "assistant":
+            sig = _assistant_signature(m)
+            if sig:
+                return sig
+    return ""
+
+
+def _fallback_first_user_key(body: dict) -> str:
+    """仅按首条 user 文本派生的旧版兜底键（``d-…``）；无首条 user 返回空串。"""
+    first = _first_user_text(body)
+    if not first:
+        return ""
+    digest = hashlib.sha256(first.encode("utf-8", "replace")).hexdigest()
+    return "d-" + digest[:16]
+
+
 def fallback_session_key(body: dict) -> str:
     """无会话标识的客户端（OpenAI 兼容协议）派生一个会话级稳定键。
 
     OpenAI 协议的请求体里既没有 conversationId 也没有 metadata，`extract_session_key`
     恒返回空串 —— 于是同一段连续对话在号池里逐请求换号，上游前缀缓存被打散、
-    费用上升，多轮上下文也更慢。这里用**首条 user 消息文本的 sha256** 兜底：
-    会话内历史不断追加，但首条 user 消息恒定 → 同会话恒同键；用户开新会话
-    （首条消息不同）→ 自然换键。
+    费用上升，多轮上下文也更慢。
+
+    基础层：用**首条 user 消息文本的 sha256** 兜底（``d-…``）：会话内历史不断
+    追加，但首条 user 恒定 → 同会话恒同键。缺陷是两个并行会话若首条提示词
+    完全相同，会共用这个键、被钉到同一账号，一起抢在途名额并更快撞模型限额。
+
+    内容指纹兜底（第四层）：历史里一旦出现 assistant 回复，就把**首条 assistant
+    的可回放签名**（正文 + tool_calls；不含思考内容）并入指纹，得到 ``da-…``。
+    并行会话的首条回复几乎不可能逐字相同 → 自然分键、分散到不同账号；而同一
+    会话的首条 assistant 写入历史后就固定不变 → 后续轮次键稳定、前缀缓存不碎，
+    且跨轮历史继续增长也不影响。``d-`` → ``da-`` 的换键由
+    ``adopt_sticky_alias`` 在粘性路由中继承上一轮账号，避免白付一次整段重算。
 
     抑制条件：请求体带 `metadata.user_id` 或顶层 `user_id` 时**恒返回空串**。
     这类客户端已显式声明了用户维度，若再借首条 prompt 获得粘性，会把该用户的
     所有并行对话钉到同一账号 —— 正是上面要避免的过粗粒度。
     """
-    if not isinstance(body, dict):
+    if not isinstance(body, dict) or _has_user_id(body):
         return ""
-    if _has_user_id(body):
-        return ""
-    msgs = body.get("messages")
-    if not isinstance(msgs, list):
-        return ""
-    first = ""
-    for m in msgs:
-        if isinstance(m, dict) and m.get("role") == "user":
-            first = _text_of(m.get("content")).strip()
-            break
+    first = _first_user_text(body)
     if not first:
         return ""
-    digest = hashlib.sha256(first.encode("utf-8", "replace")).hexdigest()
-    return "d-" + digest[:16]
+    asst = _first_assistant_signature(body)
+    if not asst:
+        return _fallback_first_user_key(body)
+    raw = first + "\x1e" + asst
+    digest = hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
+    return "da-" + digest[:16]
 
 
 def turn_key(body: dict) -> str:
@@ -722,9 +839,91 @@ def turn_key(body: dict) -> str:
     return ""
 
 
-def session_key_for(body: dict) -> str:
-    """会话级键：显式会话标识优先，其次首条 user 文本兜底。"""
-    return extract_session_key(body) or fallback_session_key(body)
+#: 客户端请求头里的「会话级」标识（仅本地用于会话粘性，**绝不转发上游**）。
+#: 第三方 agent 会在每个模型请求上带同一份会话 ID（如 ZCode 的 X-Session-Id、
+#: Claude Code 的 x-claude-code-session-id）。忽略它会让不同并行会话退回到
+#: 「首条 user 文本哈希」：首条提示词相同时，两个并行会话被钉到同一个账号，
+#: 既互相抢在途名额，也更快撞到该账号的模型限额（6004/14003）。
+#: 这里刻意不收 x-request-id / x-trace-id / x-query-id 等「逐请求/逐轮」ID。
+_HEADER_SESSION_KEYS = (
+    "x-session-id",
+    "x-conversation-id",
+    "x-thread-id",
+    "x-chat-id",
+    "x-claude-code-session-id",
+    "x-opencode-session",
+    "session-id",
+    "session_id",
+    "conversation-id",
+    "conversation_id",
+    "thread-id",
+    "chat-id",
+)
+
+
+def _header_get(headers, name: str) -> str:
+    """大小写不敏感地取单个请求头（兼容 Starlette Headers 与普通 dict）。"""
+    if headers is None:
+        return ""
+    try:
+        value = headers.get(name)
+        if isinstance(value, str):
+            return value
+    except Exception:
+        pass
+    if isinstance(headers, dict):
+        low = name.lower()
+        for key, value in headers.items():
+            if isinstance(key, str) and key.lower() == low and isinstance(value, str):
+                return value
+    return ""
+
+
+def extract_header_session_key(headers) -> str:
+    """从客户端请求头提取会话级粘性键；没有则返回空串。
+
+    返回值是 sha256 摘要（``hd-`` 前缀），只存在于内存绑定中：既避免任意
+    长度的 header 直接进入 key，也与 body 里的显式会话 ID 命名空间隔离。
+    """
+    for name in _HEADER_SESSION_KEYS:
+        value = _header_get(headers, name).strip()
+        if value:
+            digest = hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()
+            return "hd-" + digest[:16]
+    return ""
+
+
+def session_key_for(body: dict, headers=None) -> str:
+    """会话级键：body 显式标识 → 请求头会话 ID → 内容指纹兜底。
+
+    headers 只用于本地粘性路由、不转发上游。把请求头里的会话 ID 纳入识别后，
+    并行会话即使首条提示词相同也会得到不同的粘性键（并因此可按所选策略分散
+    到不同账号），同一会话的后续轮次仍保持同一个键、不会丢前缀缓存。请求头与
+    body 都没有会话标识时，由 ``fallback_session_key`` 按首条 user + 首条
+    assistant 回复指纹派生（第四层兜底）。
+    """
+    key = extract_session_key(body)
+    if key:
+        return key
+    key = extract_header_session_key(headers)
+    if key:
+        return key
+    return fallback_session_key(body)
+
+
+def adopt_sticky_alias(sticky_key: str, body: dict) -> str:
+    """内容指纹键从 ``d-`` 升级为 ``da-`` 时，继承上一轮账号绑定。
+
+    仅在 sticky_key 来自内容指纹（``da-``）时生效：把上一轮按首条 user 文本
+    绑定的 ``d-`` 键迁移给新指纹键（见 ``StickyRouter.adopt_alias``），使同一
+    会话第二轮不因换键而换号。返回值仍是原 sticky_key —— 迁移在粘性路由里
+    原地完成，调用方继续用它做 peek / resolve / bind 即可。
+    """
+    if isinstance(sticky_key, str) and sticky_key.startswith("da-") and isinstance(body, dict):
+        raw = _fallback_first_user_key(body)
+        if raw:
+            POOL.sticky.adopt_alias(sticky_key, raw)
+    return sticky_key
 
 
 #: WorkBuddy 原生协议可能在顶层或 metadata 里携带的会话标识字段。
@@ -754,7 +953,11 @@ def extract_native_session_key(body: dict) -> str:
             v = container.get(k)
             if isinstance(v, str) and v.strip():
                 return v.strip()
-    return fallback_session_key(body)
+    # 原生路径沿用「首条 user 文本」旧兜底（不引入 da- 内容指纹，免一轮换键）；
+    # 外部 agent 走 session_key_for 才有内容指纹与别名继承。
+    if isinstance(body, dict) and not _has_user_id(body):
+        return _fallback_first_user_key(body)
+    return ""
 
 
 def _has_user_id(body: dict) -> bool:
