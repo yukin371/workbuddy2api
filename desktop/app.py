@@ -759,16 +759,17 @@ def run(tray_mode: bool = False, background: bool = False):
         threading.Thread(target=api._state_monitor, name="tray-state", daemon=True).start()
         webview.create_window("__tray_host__", html="<!doctype html><title></title>",
                               width=1, height=1, frameless=True, hidden=True)
-        api.tray_startup_update_check = True
+        api.tray_startup_update_check = bool(background)
         def start_tray_shell():
             api.retry_runtime()
             if background:
                 tray.notify("WorkBuddy2API 已在托盘运行，正在启动服务…")
                 api.start()
+                threading.Thread(target=api._check_tray_startup_update,
+                                 name="startup-update", daemon=True).start()
             else:
+                # The console page checks for updates itself once it loads.
                 api.open_window()
-            threading.Thread(target=api._check_tray_startup_update,
-                             name="startup-update", daemon=True).start()
         webview.start(start_tray_shell, gui="edgechromium",
                       private_mode=False, storage_path=str(base / "webview"),
                       icon=str(ROOT / "desktop/assets/app.ico"))

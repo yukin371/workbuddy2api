@@ -170,7 +170,7 @@ window.WBDesktop = (() => {
     clearInterval(poll);
     let polling = false;
     poll = setInterval(async () => {
-      if (!dialog?.open) { clearInterval(poll); return; }
+      if (!dialog?.open && !installRequested) { clearInterval(poll); return; }
       if (polling) return;
       polling = true;
       try {
