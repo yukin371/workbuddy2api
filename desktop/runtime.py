@@ -21,7 +21,12 @@ NODE_SOURCES = [f"https://npmmirror.com/mirrors/node/v{NODE_VERSION}/{NODE_ARCHI
 
 def _connection_failure(exc) -> bool:
     reason = getattr(exc, "reason", exc)
-    return isinstance(reason, ConnectionError) or getattr(reason, "winerror", None) in (10051, 10054, 10060, 10061)
+    if isinstance(reason, (ConnectionError, TimeoutError)):
+        return True
+    if getattr(reason, "winerror", None) in (10051, 10054, 10060, 10061):
+        return True
+    message = str(reason).lower()
+    return "tunnel connection failed" in message or "proxy" in message
 
 
 def open_url(request, timeout=30):
