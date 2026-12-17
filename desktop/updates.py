@@ -205,6 +205,13 @@ class UpdateService:
             return "检查更新失败：GitHub API 限流（HTTP %d），已尝试备用发布源" % exc.code
         return f"检查更新失败（HTTP {exc.code}），稍后可重试"
 
+    def installed_name(self, release_id: int) -> str:
+        """File name the installed EXE should take, matching the release asset name."""
+        release = next((r for r in self.releases if r["id"] == int(release_id)), None)
+        if not release or not self.matches_asset(release):
+            return ""
+        return release["asset"]["name"]
+
     def stage(self, release_id: int, progress=None, channel: str | None = None) -> Path:
         # A caller passes a release ID, never a URL or executable path.
         channel = normalize_channel(channel or self.channel)
@@ -238,6 +245,8 @@ class UpdateService:
                 if file.read(2) != b"MZ":
                     raise ValueError("更新文件不是 Windows EXE")
             partial.replace(target)
+            target.with_suffix(".sha256").write_text(
+                f"{expected.lower()}  {asset['name']}\n", encoding="utf-8")
             return target
         finally:
             partial.unlink(missing_ok=True)

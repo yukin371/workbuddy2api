@@ -142,6 +142,7 @@ class DesktopAPI(PortableSyncMixin):
         self.runtime_busy = False
         self.update_state = {"busy": False, "message": "", "ready": False}
         self.update_file = None
+        self.update_name = ""
         self.tray_startup_update_check = False
         self.updates = UpdateService(base)
         self.closing = threading.Event()
@@ -246,6 +247,7 @@ class DesktopAPI(PortableSyncMixin):
         self.updates.channel = channel
         if not self.update_state.get("busy"):
             self.update_file = None
+            self.update_name = ""
             self.update_state = {"busy": False, "message": "", "ready": False}
         return {"ok": True, "channel": channel}
 
@@ -311,6 +313,7 @@ class DesktopAPI(PortableSyncMixin):
         if not self.update_lock.acquire(blocking=False):
             return {"error": "更新下载正在进行"}
         self.update_state = {"busy": True, "message": "正在下载更新…", "ready": False}
+        self.update_name = ""
         threading.Thread(target=self._download_worker, args=(release_id,), daemon=True).start()
         return {"ok": True}
 
@@ -318,6 +321,7 @@ class DesktopAPI(PortableSyncMixin):
         try:
             self.update_file = self.updates.stage(release_id, lambda n, total: self.update_state.update(
                 message=f"下载更新：{n / 1048576:.1f} / {total / 1048576:.1f} MB"), channel=self.update_channel())
+            self.update_name = self.updates.installed_name(release_id)
             self.update_state.update(busy=False, ready=True, message="校验通过，点击重启安装")
         except Exception as exc:
             self.update_state.update(busy=False, ready=False, message=str(exc))
@@ -328,9 +332,14 @@ class DesktopAPI(PortableSyncMixin):
     def apply_update(self):
         if not self.update_file or not self.update_state["ready"]:
             return {"error": "请先完成下载和校验"}
-        target = Path(sys.executable).resolve()
+        old = Path(sys.executable).resolve()
+        name = self.update_name if self.update_name and Path(self.update_name).name == self.update_name else old.name
+        target = old.with_name(name)
+        sha_source = self.update_file.with_suffix(".sha256")
         try:
-            updater.spawn_apply(self.base, self.update_file, target)
+            updater.spawn_apply(self.base, self.update_file, target,
+                                old=old if target != old else None,
+                                sha_source=sha_source if sha_source.is_file() else None)
         except Exception as exc:
             return {"error": f"无法安装更新：{exc}"}
         self.update_state.update(busy=True, message="正在重启并应用更新…")
