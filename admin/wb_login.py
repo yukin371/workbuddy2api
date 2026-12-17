@@ -296,6 +296,8 @@ class PhoneLoginSession:
     mobile: str = ""
     country_code: str = "86"
     code_sent_at: float = 0.0
+    #: 验证码已向上游校验成功（一次性 state_token 已消耗，失败后只能重新发码）。
+    sms_verified: bool = False
     #: 一次登录只允许成功一次。
     consumed: bool = False
     #: 串行化本会话的状态变更。
@@ -681,18 +683,30 @@ def _exchange_code_for_session(sess: PhoneLoginSession, code: str) -> None:
     endpoint = (f"{HOST}/auth/realms/copilot/broker/oneid/endpoint"
                 f"?code={urllib.parse.quote(code)}"
                 f"&state={urllib.parse.quote(sess.oneid_state)}")
-    resp = sess._follow(endpoint, referer=sess.kc_url)
+    for attempt in range(3):
+        try:
+            resp = sess._follow(endpoint, referer=sess.kc_url)
+        except Exception as exc:
+            if attempt == 2:
+                raise WbLoginError(f"访问上游登录回调失败：{exc}", step="broker_endpoint") from None
+            resp = None
+        # 会话建立的判据是 cookie，而不是某个响应体。
+        names = {c.name for c in sess.client.cookies.jar}
+        if resp is not None and {"KEYCLOAK_SESSION", "KEYCLOAK_IDENTITY"} & names:
+            _logger.info("wb_login: console 会话已建立 sid=%s cookies=%s", sess.sid[:8], sorted(names))
+            return
+        if resp is None or resp.status_code not in (502, 503, 504) or attempt == 2:
+            break
+        _logger.warning("wb_login: 登录回调 %s 暂时不可用，重试 %d/2 sid=%s",
+                        resp.status_code, attempt + 1, sess.sid[:8])
+        time.sleep(0.8 * (attempt + 1))
     if resp is None:
         raise WbLoginError("OneID 回调未返回结果", step="broker_endpoint")
-
-    # 会话建立的判据是 cookie，而不是某个响应体。
-    names = {c.name for c in sess.client.cookies.jar}
-    if not ({"KEYCLOAK_SESSION", "KEYCLOAK_IDENTITY"} & names):
-        raise WbLoginError(
-            "未能建立登录会话（上游可能拒绝了本次授权）",
-            step="broker_endpoint", upstream=resp.text[:200])
-    _logger.info("wb_login: console 会话已建立 sid=%s cookies=%s",
-                 sess.sid[:8], sorted(names))
+    if resp.status_code in (502, 503, 504):
+        raise WbLoginError(f"上游登录回调暂时不可用（HTTP {resp.status_code}），请重新获取验证码后再试",
+                           step="broker_endpoint", reason="upstream_unavailable", upstream=resp.text[:200])
+    raise WbLoginError("未能建立登录会话（上游可能拒绝了本次授权）",
+                       step="broker_endpoint", upstream=resp.text[:200])
 
 
 def _bind_device_state(sess: PhoneLoginSession) -> None:
@@ -775,6 +789,8 @@ def verify_sms(sess: PhoneLoginSession, code: str) -> dict:
 
 def _verify_sms_locked(sess: PhoneLoginSession, code: str) -> dict:
     """`verify_sms` 的实际流程（调用方必须已持 `sess.lock`）。"""
+    if sess.sms_verified:
+        raise WbLoginError("本次验证码已使用，请重新获取验证码后再试", step="sms_verify", reason="session_expired")
     # 7) 校验验证码
     r = sess.client.post(
         f"{OAUTH2}/v1/auth/sms/code/verify",
@@ -782,9 +798,13 @@ def _verify_sms_locked(sess: PhoneLoginSession, code: str) -> dict:
         headers=sess._headers({"Content-Type": "application/json",
                                "X-TOA-LANG": "zh-CN"}))
     obj = _upstream_json(r)
-    if obj.get("errCode"):
-        raise WbLoginError(str(obj.get("errMessage") or "验证码校验失败"),
-                           step="sms_verify", upstream=obj)
+    if obj.get("errCode") or r.status_code >= 400:
+        raw = str(obj.get("errMessage") or "验证码校验失败")
+        if str(obj.get("errCode") or "") == "E0010072" or "无效的token" in raw:
+            raise WbLoginError("登录验证已失效或验证码已使用，请重新获取验证码后再试",
+                               step="sms_verify", reason="session_expired", upstream=obj)
+        raise WbLoginError(raw[:120], step="sms_verify", upstream=obj)
+    sess.sms_verified = True
     # 校验成功后会回一个新的 state_token（实测同值）；以返回值为准更稳。
     new_tok = obj.get("state_token")
     if isinstance(new_tok, str) and new_tok:

@@ -13,7 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from admin import wb_login_accounts as flow  # noqa: E402
+from types import SimpleNamespace
+from unittest import mock
+
+from admin import wb_login, wb_login_accounts as flow  # noqa: E402
 
 
 class FakeResponse:
@@ -125,6 +128,60 @@ class AccountFlowTests(unittest.TestCase):
             flow.fetch_authorization_code(sess)
         self.assertEqual(ctx.exception.reason, "session_expired")
         self.assertIn("重新获取验证码", ctx.exception.message)
+
+
+class _BrokerSession:
+    sid = "s" * 32
+    oneid_state = "oneid-state"
+    kc_url = "https://www.workbuddy.cn/kc"
+
+    def __init__(self, failures):
+        self.failures = failures
+        self.calls = 0
+        self.client = SimpleNamespace(cookies=SimpleNamespace(jar=[]))
+
+    def _follow(self, url, referer):
+        self.calls += 1
+        if self.calls <= self.failures:
+            return FakeResponse({"error": "bad gateway"}, 502)
+        self.client.cookies.jar.append(SimpleNamespace(name="KEYCLOAK_SESSION"))
+        return FakeResponse({}, 200)
+
+
+class TransientUpstreamTests(unittest.TestCase):
+    def test_broker_502_is_retried_with_same_code(self):
+        sess = _BrokerSession(failures=2)
+        with mock.patch.object(wb_login.time, "sleep"):
+            wb_login._exchange_code_for_session(sess, "auth-code")
+        self.assertEqual(sess.calls, 3)
+
+    def test_persistent_broker_502_is_clear_and_retryable(self):
+        sess = _BrokerSession(failures=9)
+        with mock.patch.object(wb_login.time, "sleep"):
+            with self.assertRaises(wb_login.WbLoginError) as ctx:
+                wb_login._exchange_code_for_session(sess, "auth-code")
+        self.assertEqual(ctx.exception.reason, "upstream_unavailable")
+        self.assertEqual(ctx.exception.step, "broker_endpoint")
+        self.assertIn("HTTP 502", ctx.exception.message)
+        self.assertEqual(sess.calls, 3)
+
+    def test_second_verify_with_used_code_never_leaks_state_token(self):
+        sess = SimpleNamespace(sms_verified=True, lock=None)
+        with self.assertRaises(wb_login.WbLoginError) as ctx:
+            wb_login._verify_sms_locked(sess, "123456")
+        self.assertEqual(ctx.exception.reason, "session_expired")
+        self.assertIn("重新获取验证码", ctx.exception.message)
+
+    def test_verify_error_with_invalid_token_is_mapped(self):
+        def post(url, **kw):
+            return FakeResponse({"errCode": "E0010072", "errMessage": "无效的tokens!secret-value"}, 400)
+        sess = SimpleNamespace(sms_verified=False, client=SimpleNamespace(post=post),
+                               sms_state_token="tok", _headers=lambda *a, **k: {})
+        with self.assertRaises(wb_login.WbLoginError) as ctx:
+            wb_login._verify_sms_locked(sess, "123456")
+        self.assertEqual(ctx.exception.reason, "session_expired")
+        self.assertIn("重新获取验证码", ctx.exception.message)
+        self.assertNotIn("secret-value", ctx.exception.message)
 
 
 class SourceGuardTests(unittest.TestCase):
