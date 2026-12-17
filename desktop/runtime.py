@@ -37,21 +37,21 @@ def _copy_request(request):
         method=request.get_method())
 
 
-def open_url(request, timeout=30, attempts=4):
-    """Open an HTTP request, falling back to direct when an inherited proxy fails.
+def open_url(request, timeout=30, attempts=4, start_direct=False):
+    """Open an HTTP request, alternating proxy and direct until one succeeds.
 
     Desktop processes can inherit short-lived HTTP(S)_PROXY variables (local
     tooling proxies); when such a proxy closes, every request dies with
     WinError 10061 even though a direct GitHub connection works. Retry a few
-    times because GitHub asset delivery can drop or time out transiently.
+    times because GitHub asset delivery can also drop or time out transiently.
     """
     last = None
     for attempt in range(max(1, attempts)):
         try:
-            if attempt == 0:
-                return urllib.request.urlopen(request, timeout=timeout)
+            if (attempt % 2 == 0) != bool(start_direct):
+                return urllib.request.urlopen(_copy_request(request), timeout=timeout)
             direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            # A failed proxy attempt mutates Request.host/_tunnel_host, so rebuild it.
+            # A failed proxy attempt mutates Request.host/_tunnel_host, so never reuse it.
             return direct.open(_copy_request(request), timeout=timeout)
         except urllib.error.HTTPError as exc:
             if exc.code < 500 or attempt + 1 >= attempts:
@@ -65,23 +65,38 @@ def open_url(request, timeout=30, attempts=4):
     raise last
 
 
-def download(url: str, target: Path, progress=None, max_bytes=300 * 1024 * 1024) -> str:
+def download(url: str, target: Path, progress=None, max_bytes=300 * 1024 * 1024, attempts=3) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "WorkBuddy2API-Desktop"})
-    digest = hashlib.sha256()
-    done = 0
-    with open_url(request, timeout=30, attempts=5) as response, target.open("wb") as out:
-        total = int(response.headers.get("Content-Length", 0))
-        if total > max_bytes:
-            raise ValueError("下载文件超出大小限制")
-        while chunk := response.read(256 * 1024):
-            done += len(chunk)
-            if done > max_bytes:
-                raise ValueError("下载文件超出大小限制")
-            out.write(chunk)
-            digest.update(chunk)
-            if progress:
-                progress(done, total)
-    return digest.hexdigest()
+    last = None
+    for attempt in range(max(1, attempts)):
+        digest = hashlib.sha256()
+        done = 0
+        try:
+            with open_url(request, timeout=45, attempts=4, start_direct=bool(attempt % 2)) as response, \
+                    target.open("wb") as out:
+                total = int(response.headers.get("Content-Length", 0))
+                if total > max_bytes:
+                    raise ValueError("下载文件超出大小限制")
+                while chunk := response.read(256 * 1024):
+                    done += len(chunk)
+                    if done > max_bytes:
+                        raise ValueError("下载文件超出大小限制")
+                    out.write(chunk)
+                    digest.update(chunk)
+                    if progress:
+                        progress(done, total)
+            return digest.hexdigest()
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500:
+                raise
+            last = exc
+        except (urllib.error.URLError, OSError) as exc:
+            # Stalled streams are retried from scratch (partial file is overwritten).
+            last = exc
+        if attempt + 1 >= max(1, attempts):
+            raise last
+        time.sleep(0.8)
+    raise last
 
 
 def node_dir(base: Path) -> Path:
