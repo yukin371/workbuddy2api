@@ -132,7 +132,7 @@ class UpdateService:
                 headers["If-None-Match"] = self.etag
             request = urllib.request.Request(
                 f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=100", headers=headers)
-            with open_url(request, timeout=15) as response:
+            with open_url(request, timeout=15, attempts=3) as response:
                 rows = json.load(response)
                 self.etag = response.headers.get("ETag", "")
             releases = []
@@ -171,7 +171,7 @@ class UpdateService:
         """Fallback to the public Atom feed; it is not bound to the API rate limit."""
         try:
             request = urllib.request.Request(ATOM_URL, headers={"User-Agent": "WorkBuddy2API-Desktop"})
-            with open_url(request, timeout=15) as response:
+            with open_url(request, timeout=15, attempts=2) as response:
                 releases = parse_atom(response.read(), self.asset_pattern)
             if not releases:
                 return False
@@ -207,7 +207,7 @@ class UpdateService:
             request = urllib.request.Request(release_url(release["checksum"]["browser_download_url"]),
                                              headers={"User-Agent": "WorkBuddy2API-Desktop"})
             try:
-                with open_url(request, timeout=20) as response:
+                with open_url(request, timeout=20, attempts=5) as response:
                     expected = response.read(4096).decode("utf-8").strip().split()[0]
             except Exception as exc:
                 raise ValueError(f"更新校验文件不可用，请稍后重试或前往 Releases 下载：{exc}") from exc

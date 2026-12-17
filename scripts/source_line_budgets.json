@@ -48,6 +48,7 @@
     "responses_adapter.py": 814,
     "responses_projection.py": 736,
     "tests/test_cache_preservation.py": 536,
+    "tests/test_update_channels.py": 320,
     "tests/test_key_concurrent_limit.py": 395,
     "tests/test_mobile_latency.py": 456,
     "tests/test_wd_native_aggregation.py": 414,

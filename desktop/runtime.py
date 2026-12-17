@@ -5,6 +5,7 @@ import hashlib
 import os
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -29,34 +30,46 @@ def _connection_failure(exc) -> bool:
     return "tunnel connection failed" in message or "proxy" in message
 
 
-def open_url(request, timeout=30):
-    """Open an HTTP request, falling back to a direct connection if a proxy fails.
+def _copy_request(request):
+    return urllib.request.Request(
+        request.full_url, data=request.data, headers=dict(request.header_items()),
+        origin_req_host=request.origin_req_host, unverifiable=request.unverifiable,
+        method=request.get_method())
+
+
+def open_url(request, timeout=30, attempts=4):
+    """Open an HTTP request, falling back to direct when an inherited proxy fails.
 
     Desktop processes can inherit short-lived HTTP(S)_PROXY variables (local
     tooling proxies); when such a proxy closes, every request dies with
-    WinError 10061 even though a direct GitHub connection works.
+    WinError 10061 even though a direct GitHub connection works. Retry a few
+    times because GitHub asset delivery can drop or time out transiently.
     """
-    try:
-        return urllib.request.urlopen(request, timeout=timeout)
-    except urllib.error.HTTPError:
-        raise
-    except (urllib.error.URLError, OSError) as exc:
-        if not _connection_failure(exc):
-            raise
-        # A failed proxy attempt mutates Request.host/_tunnel_host, so rebuild it.
-        fresh = urllib.request.Request(
-            request.full_url, data=request.data, headers=dict(request.header_items()),
-            origin_req_host=request.origin_req_host, unverifiable=request.unverifiable,
-            method=request.get_method())
-        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        return direct.open(fresh, timeout=timeout)
+    last = None
+    for attempt in range(max(1, attempts)):
+        try:
+            if attempt == 0:
+                return urllib.request.urlopen(request, timeout=timeout)
+            direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            # A failed proxy attempt mutates Request.host/_tunnel_host, so rebuild it.
+            return direct.open(_copy_request(request), timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500 or attempt + 1 >= attempts:
+                raise
+            last = exc
+        except (urllib.error.URLError, OSError) as exc:
+            if not _connection_failure(exc) or attempt + 1 >= attempts:
+                raise
+            last = exc
+        time.sleep(min(0.8, 0.2 * (attempt + 1)))
+    raise last
 
 
 def download(url: str, target: Path, progress=None, max_bytes=300 * 1024 * 1024) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "WorkBuddy2API-Desktop"})
     digest = hashlib.sha256()
     done = 0
-    with open_url(request, timeout=30) as response, target.open("wb") as out:
+    with open_url(request, timeout=30, attempts=5) as response, target.open("wb") as out:
         total = int(response.headers.get("Content-Length", 0))
         if total > max_bytes:
             raise ValueError("下载文件超出大小限制")
