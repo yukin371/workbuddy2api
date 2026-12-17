@@ -7,6 +7,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
@@ -115,12 +116,35 @@ class UpdateService:
         self.etag = ""
         self.error = ""
         self.checked = False
+        self.checked_at = ""
+        self._load_cache()
+
+    def _load_cache(self):
         try:
             cached = json.loads(self.cache.read_text(encoding="utf-8"))
-            self.releases = cached.get("releases", [])
-            self.etag = cached.get("etag", "")
         except (OSError, ValueError):
+            return
+        if not isinstance(cached, dict):
+            return
+        self.releases = cached.get("releases") or []
+        self.etag = cached.get("etag", "")
+        self.checked_at = cached.get("checked_at", "")
+        self.checked = bool(self.checked_at)
+        self.error = cached.get("error", "")
+
+    def _save_cache(self):
+        try:
+            self.base.mkdir(parents=True, exist_ok=True)
+            atomic_json(self.cache, {"etag": self.etag, "releases": self.releases,
+                                     "checked_at": self.checked_at, "error": self.error})
+        except OSError:
             pass
+
+    def cached(self, channel: str | None = None) -> dict:
+        """Return the last persisted snapshot without touching the network."""
+        with self.lock:
+            self._load_cache()
+            return self.snapshot(channel)
 
     def snapshot(self, channel: str | None = None) -> dict:
         channel = normalize_channel(channel or self.channel)
@@ -129,7 +153,8 @@ class UpdateService:
         latest = max(candidates, key=lambda r: Version(r["tag"].lstrip("vV")), default=None)
         return {"version": VERSION, "platform": self.platform, "channel": channel,
                 "releases": visible, "latest": latest, "available": latest is not None,
-                "error": self.error, "checked": self.checked, "releases_url": RELEASES_URL}
+                "error": self.error, "checked": self.checked, "checked_at": self.checked_at,
+                "releases_url": RELEASES_URL}
 
     def matches_asset(self, release: dict) -> bool:
         expected = self.asset_pattern.format(version=release["tag"].lstrip("vV"))
@@ -139,9 +164,12 @@ class UpdateService:
         channel = normalize_channel(channel or self.channel)
         self.channel = channel
         with self.lock:
+            self._load_cache()
             error = self._check_api()
             self.error = "" if not error or self._check_feed() else error
             self.checked = True
+            self.checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            self._save_cache()
             return self.snapshot(channel)
 
     def _check_api(self) -> str:
@@ -178,7 +206,6 @@ class UpdateService:
                                  "prerelease": bool(row.get("prerelease")) or beta_tag,
                                  "installable": bool(asset and (checksum or digest.startswith("sha256:")))})
             self.releases = releases
-            atomic_json(self.cache, {"etag": self.etag, "releases": releases})
             return ""
         except urllib.error.HTTPError as exc:
             if exc.code == 304:
@@ -196,7 +223,6 @@ class UpdateService:
             if not releases:
                 return False
             self.releases = releases
-            atomic_json(self.cache, {"etag": self.etag, "releases": releases})
             return True
         except Exception:
             return False

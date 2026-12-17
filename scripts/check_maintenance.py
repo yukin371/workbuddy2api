@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+from contextlib import closing
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch, Mock
@@ -173,13 +174,51 @@ class Checks(unittest.TestCase):
         with patch.object(maintenance,"engine",fake):
             self.assertEqual(self.client.post(path,headers=self.headers).status_code,409)
 
+    def test_restore_replaces_database_and_keeps_safety_backup(self):
+        path = "/api/maintenance/restore"
+        self.assertEqual(self.client.post(path, files={"file": ("bad.db", b"x")}).status_code, 401)
+        backup = self.client.post("/api/maintenance/backup", headers=self.headers)
+        self.assertEqual(backup.status_code, 200)
+        original = backup.content
+        self.db.add(Account(name="AfterBackup", uid="after", auth_json="{}"))
+        self.db.query(Account).filter(Account.name == "Example").delete()
+        self.db.commit()
+        self.assertEqual(self.db.query(Account).count(), 1)
+        response = self.client.post(path, headers=self.headers,
+                                    files={"file": ("backup.db", original, "application/octet-stream")})
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertTrue(data["ok"])
+        safety = Path(data["safety_backup"])
+        self.assertTrue(safety.is_file())
+        self.assertEqual(safety.resolve().parent, Path(WORK.name).resolve())
+        from admin.db import SessionLocal
+        with SessionLocal() as fresh:
+            self.assertEqual([row.name for row in fresh.query(Account).all()], ["Example"])
+        with closing(sqlite3.connect(safety)) as conn:
+            self.assertEqual([row[0] for row in conn.execute("SELECT name FROM accounts").fetchall()], ["AfterBackup"])
+        for payload in (b"", b"not a database", b"SQLite format 3\x00" + b"0" * 100):
+            bad = self.client.post(path, headers=self.headers,
+                                   files={"file": ("bad.db", payload, "application/octet-stream")})
+            self.assertEqual(bad.status_code, 400)
+        fake = SimpleNamespace(dialect=SimpleNamespace(name="mysql"))
+        with patch.object(maintenance, "engine", fake):
+            refused = self.client.post(path, headers=self.headers,
+                                       files={"file": ("backup.db", original, "application/octet-stream")})
+            self.assertEqual(refused.status_code, 409)
+
     def test_update_release_without_client_assets(self):
         self.assertEqual(self.client.get("/api/maintenance/update").status_code,401)
         latest={"tag": "v9.0.0", "name": "next", "url": "https://github.com/xiaofan6ya/workbuddy2api/releases/tag/v9.0.0", "date": ""}
-        fake=Mock();fake.check.return_value={"releases":[{"tag":"v9.0.0","name":"next","url":latest["url"]},{"tag":"invalid"},{"tag":"v99.0.0rc1"}],"latest":latest,"available":True,"error":""}
+        payload={"releases":[{"tag":"v9.0.0","name":"next","url":latest["url"]},{"tag":"invalid"},{"tag":"v99.0.0rc1"}],"latest":latest,"available":True,"error":"","checked_at":"2026-01-01T00:00:00Z"}
+        fake=Mock();fake.check.return_value=payload;fake.cached.return_value=payload
         with patch.object(maintenance,"service",return_value=fake):
             data=self.client.get("/api/maintenance/update",headers=self.headers).json()
+            self.client.get("/api/maintenance/update",params={"refresh":1},headers=self.headers)
+        fake.cached.assert_called_once_with("stable")
+        fake.check.assert_called_once_with("stable")
         self.assertEqual(data["latest"]["tag"],"v9.0.0")
+        self.assertEqual(data["checked_at"],"2026-01-01T00:00:00Z")
         self.assertTrue(data["available"])
         self.assertIn("--env-file .env.docker",data["commands"]["docker"])
 

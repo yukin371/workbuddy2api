@@ -39,20 +39,20 @@ window.WBDesktop = (() => {
     versionButton().textContent = `v${releases.version} · ${releases.available ? '发现新版本' : '检查更新'}`;
     versionButton().classList.toggle('has-update', !!releases.available);
   }
-  async function check(auto = false) {
+  async function check(auto = false, cached = false) {
     startupRequested ||= auto;
     if (checking) return;
     checking = true;
     try {
-      if (native) releases = await pywebview.api.check_updates();
+      if (native) releases = await pywebview.api.check_updates(!auto && !cached);
       else {
-        const response = await api('/api/app/releases');
+        const response = await api('/api/app/releases' + (cached ? '?refresh=0' : '?refresh=1'));
         if (!response.ok) throw new Error(`检查失败（HTTP ${response.status}）`);
         releases = await response.json();
       }
       label();
       if (dialog?.open) render();
-      if (startupRequested && !releases.startup_prompt_handled && releases.available && releases.latest) {
+      if (!cached && startupRequested && !releases.startup_prompt_handled && releases.available && releases.latest) {
         const tag = releases.latest.tag;
         if (native && releases.auto_update && releases.latest.installable && !prompted.has(`auto:${tag}`)) {
           prompted.add(`auto:${tag}`);
@@ -84,7 +84,7 @@ window.WBDesktop = (() => {
           if (releases) releases.auto_update = !!result.auto_update;
         } catch (error) { box.checked = !box.checked; }
       });
-      toggle.append(box, element('span', '自动更新：启动时自动检查、下载并安装新版本'));
+      toggle.append(box, element('span', '自动更新：启动时及每 5 小时自动检查、下载并安装新版本'));
       dialog.append(toggle);
       if (releases?.portable_sync_available) {
         const portable = element('label', undefined, 'wb-update-toggle');
@@ -116,7 +116,7 @@ window.WBDesktop = (() => {
             const result = await pywebview.api.set_update_channel(value);
             if (result.error) throw new Error(result.error);
             if (releases) releases.channel = result.channel;
-            await check();
+            await check(false, true);
           } catch (error) {
             const status = document.getElementById('wbUpdateStatus');
             if (status) status.textContent = error.message;
@@ -247,7 +247,7 @@ window.WBDesktop = (() => {
   }
   async function openUpdates() {
     await showUpdates();
-    await check();
+    await check(false, true);
   }
   async function initializeNative() {
     if (initialized) return;

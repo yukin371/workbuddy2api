@@ -1,4 +1,4 @@
-"""Authenticated upgrade guidance and online SQLite backup; no host execution."""
+"""Authenticated upgrade guidance, online SQLite backup and restore; no host execution."""
 import os
 import sqlite3
 import tempfile
@@ -6,7 +6,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 from sqlalchemy.orm import Session
@@ -18,13 +18,15 @@ from admin.routers.releases import service
 from desktop.common import VERSION, RELEASES_URL
 
 router = APIRouter(prefix="/api/maintenance", tags=["maintenance"], dependencies=[Depends(require_admin)])
+MAX_RESTORE_BYTES = 512 * 1024 * 1024
 
 
 @router.get("/update")
-def update_info(channel: str = "stable"):
+def update_info(channel: str = "stable", refresh: bool = False):
     from desktop.updates import newest_release, normalize_channel
     channel = normalize_channel(channel)
-    snapshot = service().check(channel)
+    current = service()
+    snapshot = current.check(channel) if refresh else current.cached(channel)
     latest = snapshot.get("latest") or newest_release(snapshot.get("releases"))
     tag = latest["tag"] if latest else None
     commands = None
@@ -36,7 +38,8 @@ def update_info(channel: str = "stable"):
     return {"version": VERSION, "channel": channel,
             "latest": {k: latest.get(k) for k in ("tag", "name", "url", "date")} if latest else None,
             "available": bool(snapshot.get("available")),
-            "error": snapshot.get("error", ""), "releases_url": RELEASES_URL,
+            "error": snapshot.get("error", ""), "checked_at": snapshot.get("checked_at", ""),
+            "releases_url": RELEASES_URL,
             "database": engine.dialect.name, "backup_supported": engine.dialect.name == "sqlite",
             "commands": commands,
             "backup_note": "备份含账号凭据和 API Key，请私密保存。升级前先备份；确认 git status 无本地改动后，在项目目录执行命令。NAS 可使用容器管理器重新构建并重启，保留 /data 数据卷。",
@@ -63,6 +66,84 @@ def backup():
     except Exception:
         path.unlink(missing_ok=True)
         raise
+
+
+def _validate_sqlite_backup(path: Path) -> None:
+    with path.open("rb") as handle:
+        if handle.read(16) != b"SQLite format 3\x00":
+            raise HTTPException(400, "仅支持导入本应用导出的 SQLite 备份文件（.db）")
+    try:
+        with closing(sqlite3.connect(str(path))) as backup:
+            if backup.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise HTTPException(400, "备份文件未通过完整性校验")
+            objects = backup.execute("SELECT name, type FROM sqlite_master").fetchall()
+    except sqlite3.DatabaseError as exc:
+        raise HTTPException(400, "备份文件损坏或不是有效的 SQLite 数据库") from exc
+    tables = {name for name, kind in objects if kind == "table"}
+    if not {"accounts", "api_keys"} <= tables:
+        raise HTTPException(400, "备份文件缺少账号或 API Key 数据表")
+    if any(kind in ("trigger", "view") for _, kind in objects):
+        raise HTTPException(400, "备份文件包含不受支持的对象")
+
+
+def _safety_backup_database() -> Path:
+    database = engine.url.database
+    if not database or database == ":memory:":
+        raise HTTPException(409, "当前数据库不支持在线导入")
+    folder = Path(database).resolve().parent
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix="workbuddy-pre-restore-", suffix=".db", dir=str(folder))
+    os.close(fd)
+    target = Path(name)
+    try:
+        with engine.connect() as source:
+            raw = source.connection.driver_connection
+            with closing(sqlite3.connect(str(target))) as backup:
+                raw.backup(backup, pages=256, sleep=0.01)
+                if backup.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise RuntimeError("安全备份校验失败")
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    return target
+
+
+def _overwrite_database(source_path: Path) -> None:
+    with closing(sqlite3.connect(str(source_path))) as source:
+        with engine.connect() as connection:
+            source.backup(connection.connection.driver_connection, pages=256, sleep=0.01)
+
+
+@router.post("/restore")
+def restore(file: UploadFile = File(...)):
+    if engine.dialect.name != "sqlite":
+        raise HTTPException(409, "当前数据库不支持页面导入备份，请使用数据库管理工具导入 SQL 备份")
+    fd, name = tempfile.mkstemp(prefix="workbuddy-restore-", suffix=".db")
+    os.close(fd)
+    upload = Path(name)
+    try:
+        size = 0
+        with upload.open("wb") as target:
+            while chunk := file.file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_RESTORE_BYTES:
+                    raise HTTPException(413, "备份文件过大")
+                target.write(chunk)
+        if not size:
+            raise HTTPException(400, "备份文件为空")
+        _validate_sqlite_backup(upload)
+        safety = _safety_backup_database()
+        try:
+            _overwrite_database(upload)
+            from admin.db import init_db
+            if not init_db():
+                raise RuntimeError("数据库迁移失败")
+        except Exception as exc:
+            _overwrite_database(safety)
+            raise HTTPException(500, "导入失败，已恢复导入前的数据库") from exc
+        return {"ok": True, "safety_backup": str(safety), "size": size}
+    finally:
+        upload.unlink(missing_ok=True)
 
 
 @router.get("/credit-events")

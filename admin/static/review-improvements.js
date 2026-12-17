@@ -95,10 +95,11 @@ window.WBReview = (() => {
     document.querySelectorAll('[data-install-method]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.installMethod === method)));
     document.querySelectorAll('[data-install-panel]').forEach(panel => { panel.hidden = panel.dataset.installPanel !== method; });
   }
-  async function loadUpdate() {
+  async function loadUpdate(refresh = false) {
     const mine = ++updateGeneration;
     const panel = document.getElementById('maintenanceInfo');
-    panel.textContent = '正在检查更新…';
+    if (refresh) panel.textContent = '正在检查更新…';
+    else if (!panel.firstElementChild) panel.textContent = '正在读取更新状态…';
     const bridge = window.pywebview?.api;
     let settings = null;
     if (bridge?.update_settings) {
@@ -106,12 +107,15 @@ window.WBReview = (() => {
     }
     const channel = settings?.channel === 'beta' ? 'beta' : 'stable';
     try {
-      const data = await json('/api/maintenance/update?channel=' + channel);
+      const data = await json('/api/maintenance/update?channel=' + channel + (refresh ? '&refresh=1' : ''));
       if (mine !== updateGeneration) return;
       const available = !!data.available;
-      const status = data.error || !data.latest ? '版本检查未完成' : available ? '有新版本可升级' : '已是最新版本';
-      const warning = !!data.error || !data.latest;
+      const checked = !!data.checked_at || !!data.latest;
+      const status = data.error ? '版本检查失败' : !checked ? '尚未检查更新' : available ? '有新版本可升级' : '已是最新版本';
+      const icon = data.error ? 'fa-circle-exclamation' : !checked ? 'fa-clock' : available ? 'fa-arrow-up' : 'fa-check';
+      const tone = data.error ? 'warning' : available ? 'available' : '';
       const latestLabel = channel === 'beta' ? '最新测试版' : '最新正式版';
+      const checkedText = data.checked_at ? '上次检查：' + new Date(data.checked_at).toLocaleString() : '尚未检查更新';
       const settingsRow = settings ?
         '<div class="maintenance-channels" role="group" aria-label="更新渠道"><span>更新渠道</span>' +
         [['stable','稳定版','只接收正式版'],['beta','测试版','包含预发布版本']].map(([value,text,hint]) =>
@@ -119,22 +123,22 @@ window.WBReview = (() => {
           '" title="' + hint + '" onclick="WBReview.setUpdateChannel(\'' + value + '\')">' + text + '</button>').join('') +
         '</div><label class="maintenance-toggle"><input type="checkbox" id="maintenanceAutoUpdate"' +
         (settings.auto_update ? ' checked' : '') +
-        ' onchange="WBReview.toggleAutoUpdate(this.checked)">自动更新（启动时自动检查并安装）</label>' : '';
+        ' onchange="WBReview.toggleAutoUpdate(this.checked)">自动更新（启动时及每 5 小时自动检查并安装）</label>' : '';
       panel.innerHTML = '<section class="card maintenance-version"><div class="maintenance-version-head"><div><span class="maintenance-eyebrow">软件版本</span><h2>保持更新，安心使用</h2></div><span class="maintenance-status ' +
-        (warning ? 'warning' : available ? 'available' : '') + '"><i class="fa-solid ' +
-        (warning ? 'fa-circle-exclamation' : available ? 'fa-arrow-up' : 'fa-check') + '" aria-hidden="true"></i>' + status +
+        tone + '"><i class="fa-solid ' + icon + '" aria-hidden="true"></i>' + status +
         '</span></div><div class="maintenance-version-values"><div><span>当前版本</span><strong>' + esc(data.version) +
         '</strong></div><div><span>' + latestLabel + '</span><strong>' + esc(data.latest?.tag || '暂未获取') +
         '</strong></div>' +
         (available && bridge ? '<button type="button" class="console-btn primary" onclick="window.WBDesktop&&WBDesktop.openUpdates()">立即更新</button>' : '') +
         '<a class="console-btn" href="' + esc(data.releases_url) +
         '" target="_blank" rel="noopener noreferrer">版本与更新公告<i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a></div>' +
-        '<div class="maintenance-controls"><button type="button" class="console-btn" onclick="WBReview.loadUpdate()"><i class="fa-solid fa-rotate" aria-hidden="true"></i>手动检查更新</button>' +
-        settingsRow + '</div>' +
+        '<div class="maintenance-controls"><button type="button" class="console-btn" onclick="WBReview.checkUpdateNow()"><i class="fa-solid fa-rotate" aria-hidden="true"></i>手动检查更新</button>' +
+        settingsRow + '<span class="maintenance-checked">' + esc(checkedText) + '</span></div>' +
         (data.error ? '<p class="maintenance-error">' + esc(data.error) + '</p>' : '') + '</section>' +
         '<section class="card maintenance-step"><div class="maintenance-step-head"><span class="maintenance-step-number">01</span><div><h2>备份数据</h2><p>升级前先保存一份数据库备份，便于恢复账号与配置。</p></div><span class="maintenance-db">' +
         esc(String(data.database || (data.backup_supported ? 'sqlite' : '数据库')).toUpperCase()) + '</span></div>' +
-        (data.backup_supported ? '<button class="console-btn primary" onclick="WBReview.backup()"><i class="fa-solid fa-download" aria-hidden="true"></i>下载 SQLite 备份</button>' :
+        (data.backup_supported ? '<div class="maintenance-controls"><button class="console-btn primary" onclick="WBReview.backup()"><i class="fa-solid fa-download" aria-hidden="true"></i>下载 SQLite 备份</button><button class="console-btn" onclick="document.getElementById(\'restoreBackupFile\').click()"><i class="fa-solid fa-upload" aria-hidden="true"></i>导入备份</button><input id="restoreBackupFile" type="file" accept=".db,.sqlite,.sqlite3" hidden onchange="WBReview.restoreBackup(this)"></div>' +
+          '<p class="maintenance-private-note"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i>导入会覆盖当前全部数据，系统会先自动保存当前数据库副本。</p>' :
           '<p class="maintenance-backup-help">当前数据库请使用管理工具完成备份' + (data.mysql_backup_command ? '，也可以在终端使用以下命令。' : '。') + '</p>') +
         (data.mysql_backup_command ? commandBlock('maintenance-command-backup', data.mysql_backup_command) : '') +
         '<p class="maintenance-private-note"><i class="fa-solid fa-lock" aria-hidden="true"></i>备份包含账号凭据和 API Key，请私密保存。</p></section>' +
@@ -166,7 +170,7 @@ window.WBReview = (() => {
       const result = await bridge.set_auto_update(enabled);
       if (result?.error) throw new Error(result.error);
       if (box) box.checked = !!result.auto_update;
-      toast(result.auto_update ? '已开启自动更新：启动时自动检查并安装新版本' : '已关闭自动更新：仅手动检查时提示新版本', 'ok');
+      toast(result.auto_update ? '已开启自动更新：启动时检查，并每 5 小时自动检测安装新版本' : '已关闭自动更新：仅启动时和手动检查更新时检测新版本', 'ok');
     } catch (error) {
       if (box) box.checked = !enabled;
       toast(error.message, 'err');
@@ -181,6 +185,22 @@ window.WBReview = (() => {
       document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url),60000);
     } catch (error) { toast(error.message,'err'); }
   }
+  async function restoreBackup(input) {
+    const file = input.files && input.files[0];
+    input.value = '';
+    if (!file) return;
+    const ok = await uiConfirm({title: '导入数据库备份', message: '导入会覆盖当前全部账号、密钥与用量数据，且无法撤销。系统会先自动保存当前数据库副本，确认继续吗？', okText: '导入并覆盖'});
+    if (!ok) return;
+    const form = new FormData();
+    form.append('file', file);
+    toast('正在导入备份…');
+    try {
+      const result = await json('/api/maintenance/restore', {method: 'POST', body: form});
+      const saved = String(result.safety_backup || '').split(/[\\/]/).pop();
+      toast('备份已导入' + (saved ? '，原数据库已另存为 ' + saved : '') + '，正在刷新页面…', 'ok');
+      setTimeout(() => location.reload(), 1800);
+    } catch (error) { toast(error.message, 'err'); }
+  }
   function accountLimit(id) {
     const account = accById(id);
     openModal('<h3>账号并发上限 · ' + esc(account?.name || String(id)) + '</h3><p class="my-3">留空跟随全局；0 表示不限；正整数限制同时请求数。只影响后续请求，维护中的账号仍会暂停接入。</p><input id="accountInFlight" type="number" min="0" step="1" max="2147483647" value="' + (account?.max_in_flight ?? '') + '" placeholder="留空跟随全局" aria-label="账号并发上限" /><button class="console-btn" onclick="WBReview.saveLimit(' + id + ')">保存</button>', 'max-w-lg');
@@ -192,5 +212,6 @@ window.WBReview = (() => {
     try { await json('/api/accounts/' + id, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({max_in_flight:value})}); closeModal(); loadAccounts(); } catch (error) { toast(error.message,'err'); }
   }
   return {loadJournal, resetJournal, journalPage:delta => loadJournal(Math.max(1,page+delta)), loadUpdate,
-          setUpdateChannel, toggleAutoUpdate, selectInstall, backup, accountLimit, saveLimit};
+          checkUpdateNow: () => loadUpdate(true), setUpdateChannel, toggleAutoUpdate, selectInstall,
+          backup, restoreBackup, accountLimit, saveLimit};
 })();

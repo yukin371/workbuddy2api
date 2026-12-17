@@ -22,8 +22,8 @@ class Bridge:
     def desktop_login(self):
         return self._controller.desktop_login()
 
-    def check_updates(self):
-        return self._controller.check_updates()
+    def check_updates(self, force=False):
+        return self._controller.check_updates(force)
 
     def update_status(self):
         return self._controller.update_status()

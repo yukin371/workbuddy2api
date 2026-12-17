@@ -25,6 +25,7 @@ from desktop.runtime import configure_node, ensure_node, ensure_webview2
 from desktop.splash import SPLASH
 from desktop.tray import TrayController
 from desktop.updates import CHANNELS, UpdateService, is_beta_version, normalize_channel
+from desktop.update_scheduler import start_periodic_updates
 
 
 class _NullTray:
@@ -144,6 +145,7 @@ class DesktopAPI(PortableSyncMixin):
         self.update_file = None
         self.update_name = ""
         self.tray_startup_update_check = False
+        self.startup_update_checked = False
         self.updates = UpdateService(base)
         self.closing = threading.Event()
         self.start_lock = threading.Lock()
@@ -224,10 +226,16 @@ class DesktopAPI(PortableSyncMixin):
         # Test builds carry a -beta.N version and follow the beta channel until changed.
         return "beta" if is_beta_version(VERSION) else "stable"
 
-    def check_updates(self):
-        result = self.updates.check(self.update_channel())
+    def check_updates(self, force=False):
+        channel = self.update_channel()
+        if force or not self.startup_update_checked:
+            result = self.updates.check(channel)
+            handled = True if force else bool(self.tray_startup_update_check)
+            self.startup_update_checked = True
+        else:
+            result, handled = self.updates.cached(channel), True
         result.update(runtime=self.runtime_message, update=self.update_state,
-                      startup_prompt_handled=self.tray_startup_update_check,
+                      startup_prompt_handled=handled,
                       auto_update=self.auto_update_enabled(), **self.portable_update_fields())
         return result
 
@@ -271,6 +279,7 @@ class DesktopAPI(PortableSyncMixin):
 
     def _check_tray_startup_update(self):
         """Check for updates on startup; install automatically when the switch is on."""
+        self.startup_update_checked = True
         try:
             result = self.updates.check(self.update_channel())
             latest = result.get("latest")
@@ -710,6 +719,7 @@ def run(tray_mode: bool = False, background: bool = False):
         config = configure_environment(base)
         ensure_webview2(base)
         api = DesktopAPI(base, config, mirror)
+        start_periodic_updates(api)
 
         if tray_mode:
             tray = TrayController(api, ROOT, VERSION)

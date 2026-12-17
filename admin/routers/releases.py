@@ -60,11 +60,12 @@ def service():
             status_code=503,
             detail="检查更新不可用：缺少 packaging，请用运行服务的 Python 执行 python -m pip install -r requirements.txt",
         ) from exc
-    base = Path(tempfile.gettempdir()) / "workbuddy2api-releases"
-    base.mkdir(exist_ok=True)
+    base = Path(os.getenv("WORKBUDDY_DESKTOP_DATA") or (Path(tempfile.gettempdir()) / "workbuddy2api-releases"))
+    base.mkdir(parents=True, exist_ok=True)
     return UpdateService(base)
 
 
 @router.get("/releases", dependencies=[Depends(require_admin)])
-def releases():
-    return service().check()
+def releases(refresh: bool = True):
+    current = service()
+    return current.check() if refresh else current.cached()
