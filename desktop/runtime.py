@@ -38,8 +38,13 @@ def open_url(request, timeout=30):
     except (urllib.error.URLError, OSError) as exc:
         if not _connection_failure(exc):
             raise
+        # A failed proxy attempt mutates Request.host/_tunnel_host, so rebuild it.
+        fresh = urllib.request.Request(
+            request.full_url, data=request.data, headers=dict(request.header_items()),
+            origin_req_host=request.origin_req_host, unverifiable=request.unverifiable,
+            method=request.get_method())
         direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        return direct.open(request, timeout=timeout)
+        return direct.open(fresh, timeout=timeout)
 
 
 def download(url: str, target: Path, progress=None, max_bytes=300 * 1024 * 1024) -> str:
