@@ -22,10 +22,10 @@ router = APIRouter(prefix="/api/maintenance", tags=["maintenance"], dependencies
 
 @router.get("/update")
 def update_info(channel: str = "stable"):
-    from desktop.updates import normalize_channel
+    from desktop.updates import newest_release, normalize_channel
     channel = normalize_channel(channel)
     snapshot = service().check(channel)
-    latest = snapshot.get("latest")
+    latest = snapshot.get("latest") or newest_release(snapshot.get("releases"))
     tag = latest["tag"] if latest else None
     commands = None
     if tag:

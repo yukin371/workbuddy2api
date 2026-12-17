@@ -45,6 +45,19 @@ def newer(tag: str, current=VERSION, channel: str = "stable") -> bool:
         return False
 
 
+def newest_release(releases) -> dict | None:
+    """Highest valid release in a channel, even when it is not newer than the running build."""
+    best = None
+    for release in releases or []:
+        try:
+            version = Version(str(release.get("tag", "")).lstrip("vV"))
+        except InvalidVersion:
+            continue
+        if best is None or version > best[0]:
+            best = (version, release)
+    return best[1] if best else None
+
+
 def release_url(url: str) -> str:
     parsed = urllib.parse.urlsplit(url)
     if (parsed.scheme != "https" or parsed.netloc != "github.com" or

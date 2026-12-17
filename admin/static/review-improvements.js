@@ -109,7 +109,7 @@ window.WBReview = (() => {
       const data = await json('/api/maintenance/update?channel=' + channel);
       if (mine !== updateGeneration) return;
       const available = !!data.available;
-      const status = data.error || !data.latest ? '版本检查未完成' : available ? '有新版本可升级' : '暂无新版本';
+      const status = data.error || !data.latest ? '版本检查未完成' : available ? '有新版本可升级' : '已是最新版本';
       const warning = !!data.error || !data.latest;
       const latestLabel = channel === 'beta' ? '最新测试版' : '最新正式版';
       const settingsRow = settings ?
