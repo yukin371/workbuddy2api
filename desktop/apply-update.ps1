@@ -139,11 +139,20 @@ try {
         return Start-ClientDirect $path $verifyFile
     }
     try {
-        $deadline = (Get-Date).AddSeconds(15)
+        $deadline = (Get-Date).AddSeconds(60)
         while (-not (Test-Path -LiteralPath $pidFile) -and (Get-Date) -lt $deadline) {
             Start-Sleep -Milliseconds 100
         }
-        if (-not (Test-Path -LiteralPath $pidFile)) { throw '启动客户端超时：未取得新进程号' }
+        if (-not (Test-Path -LiteralPath $pidFile)) {
+            # Slow antivirus/PowerShell startup can delay the PID file; accept a ready marker.
+            if ($verifyFile -and (Test-Path -LiteralPath $verifyFile)) {
+                try {
+                    $marker = Get-Content -LiteralPath $verifyFile -Raw | ConvertFrom-Json
+                    if ($marker -and $marker.pid) { return [int]$marker.pid }
+                } catch { }
+            }
+            throw '启动客户端超时：未取得新进程号'
+        }
         $text = ''
         for ($i = 0; $i -lt 10; $i++) {
             try { $text = [IO.File]::ReadAllText($pidFile, [Text.Encoding]::UTF8).Trim() } catch { $text = '' }
