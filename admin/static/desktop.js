@@ -249,13 +249,18 @@ window.WBDesktop = (() => {
     await showUpdates();
     await check(false, true);
   }
+  let surfaceTimer;
+  function syncSurface() { if (native) Promise.resolve(pywebview.api.sync_surface?.()).catch(() => {}); }
+  function scheduleSurface() { clearTimeout(surfaceTimer); surfaceTimer = setTimeout(syncSurface, 80); }
+  addEventListener('resize', scheduleSurface); addEventListener('focus', scheduleSurface);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleSurface(); });
   async function initializeNative() {
     if (initialized) return;
     initialized = true; native = true;
-    document.documentElement.classList.add('native-window');
+    document.documentElement.classList.add('native-window'); scheduleSurface(); setTimeout(scheduleSurface, 350);
     const controls = element('div', undefined, 'window-controls');
     for (const [action, text, label] of [['minimize','−','最小化'], ['maximize','□','最大化或还原'], ['close','×','关闭窗口']]) {
-      const control = button(text, () => pywebview.api.window_action(action));
+      const control = button(text, () => { pywebview.api.window_action(action); scheduleSurface(); setTimeout(scheduleSurface, 260); });
       control.setAttribute('aria-label', label);
       controls.append(control);
     }
@@ -263,7 +268,7 @@ window.WBDesktop = (() => {
     if (!document.querySelector('.window-resize')) for (const edge of ['top','right','bottom','left','top-left','top-right','bottom-left','bottom-right']) {
       const handle = element('div', undefined, `window-resize resize-${edge}`);
       handle.setAttribute('aria-hidden', 'true');
-      handle.addEventListener('mousedown', event => { if (event.button === 0) { event.preventDefault(); pywebview.api.window_action(`resize-${edge}`); } });
+      handle.addEventListener('mousedown', event => { if (event.button === 0) { event.preventDefault(); pywebview.api.window_action(`resize-${edge}`); scheduleSurface(); } });
       document.body.append(handle);
     }
     try {

@@ -33,6 +33,8 @@
          → 校验验证码（不换 token，沿用同一个 state_token）
   8  GET  .../v1/auth/accounts?state_token=
          → 账号列表 + **OneID 授权 code**（注意：此调用会消耗 state_token）
+         新手机号没有个人账号时改由 `admin.wb_login_accounts` 自动创建个人账号
+         （POST /authz/v1/authn/accounts）后再取授权 code
   9  GET  <broker/oneid/endpoint?code=&state=S1>
          → Keycloak 完成 broker 登录，建立真的 console 会话
  10  GET  /console/auth/login?state=<plugin>（跟随跳转）
@@ -42,9 +44,10 @@
 
 关键坑位（都是实测踩出来的，改动前务必看）
 ------------------------------------------
-* **第 8 步必须只用一次**。`/v1/auth/accounts` 与 `/v1/auth/select_account` 都会消耗
-  `state_token`；先调 accounts 再调 select_account 必然得到 `E0010072 无效的token`。
-  正确做法：accounts 一次拿到 `code`；没有 code 才退回 select_account。
+* **第 8 步没有 code 时不要瞎猜 account_id**。`select_account` 只认账号列表里的
+  真实 id；新手机号（accounts 为空）必须走 `POST /authz/v1/authn/accounts`
+  （account_type=2 个人版，app=codebuddy）自动建号，否则上游会报出“封禁”等
+  误导性错误。编排见 `admin/wb_login_accounts.py`。
 * **跨域 Cookie 必须留在同一个 jar 里**。OneID 会话同时涉及 `workbuddy.cn` 与
   `oauth2.account.tencent.com`，拆成多个 client 会静默丢会话（表现为最后一步
   一直 `11217 login ing...`）。
@@ -788,38 +791,15 @@ def _verify_sms_locked(sess: PhoneLoginSession, code: str) -> dict:
         sess.sms_state_token = new_tok
 
     # 8) 取账号 + OneID 授权 code。
-    #    ⚠️ 这一步会消耗 state_token，所以必须只做一次，且不能先做别的调用。
-    oneid_code = ""
-    accounts: list = []
-    r = sess.client.get(f"{OAUTH2}/v1/auth/accounts",
-                        params={"state_token": sess.sms_state_token},
-                        headers=sess._headers())
-    obj = _upstream_json(r)
-    if not obj.get("errCode"):
-        accounts = obj.get("accounts") or []
-        oneid_code = str(obj.get("code") or "")
-
-    if not oneid_code:
-        # 退路：accounts 没给 code 时，用 select_account 再试一次。
-        # （只有当 accounts 因为别的原因失败、state_token 未被消耗时才可能成功）
-        acc_id = ""
-        for a in accounts:
-            if isinstance(a, dict) and a.get("id"):
-                acc_id = str(a["id"])
-                break
-        r = sess.client.post(
-            f"{OAUTH2}/v1/auth/select_account",
-            json={"state_token": sess.sms_state_token, "account_id": acc_id or "codebuddy@"},
-            headers=sess._headers({"Content-Type": "application/json"}))
-        obj2 = _upstream_json(r)
-        if obj2.get("errCode"):
-            raise WbLoginError(
-                str(obj2.get("errMessage") or obj.get("errMessage") or "账号选择失败"),
-                step="account_select", upstream=obj2)
-        oneid_code = str(obj2.get("code") or "")
-
-    if not oneid_code:
-        raise WbLoginError("未能取得 OneID 授权码", step="account_select", upstream=obj)
+    #    老账号由 accounts 直接给 code；从未注册过 WorkBuddy 的新手机号在
+    #    OneID 下没有个人账号，需按官方流程先自动创建个人账号再取码。
+    #    ⚠️ select_account 必须传账号列表里的真实 id，不能拿占位 id 猜。
+    try:
+        from admin.wb_login_accounts import AccountFlowError, fetch_authorization_code
+        oneid_code = fetch_authorization_code(sess)
+    except AccountFlowError as e:
+        raise WbLoginError(e.message, step=e.step, reason=e.reason,
+                           upstream=e.upstream) from None
 
     # 9-10) 用 code 完成 broker 登录并绑定设备 state
     _exchange_code_for_session(sess, oneid_code)

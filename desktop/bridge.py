@@ -52,6 +52,16 @@ class Bridge:
     def apply_update(self):
         return self._controller.apply_update()
 
+    def surface_info(self):
+        from desktop.surface import surface_info
+
+        return surface_info(self._controller.window)
+
+    def sync_surface(self):
+        from desktop.surface import sync_surface
+
+        return sync_surface(self._controller.window)
+
     def window_action(self, action):
         window = self._controller.window
         if action == "minimize":
