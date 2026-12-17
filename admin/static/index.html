@@ -93,7 +93,6 @@
         <button class="side-item" data-tab="sync"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18a5 5 0 1 1 1-10 6 6 0 0 1 11 1 4 4 0 0 1 0 8m-6 4V11m-4 4 4-4 4 4"/></svg> 同步设置</button>
         <button class="side-item" data-tab="settings"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3-1 3-3 1-2 3 2 2v3l2 2 3-1 2 2 3-1 1-3 3-1 1-3-3-2V7l-3-2-2 1Z"/><circle cx="12" cy="12" r="3"/></svg> 设置</button>
         <button class="side-item" data-tab="journal"><i class="fa-solid fa-list"></i> 积分流水</button>
-        <button class="side-item" data-tab="maintenance"><i class="fa-solid fa-cloud-arrow-down"></i> 更新与备份</button>
         <!-- 抽屉内的退出入口（移动端顶栏放不下，收进菜单更自然） -->
         <button class="side-item side-item-quit" onclick="logout()"><i class="fa-solid fa-right-from-bracket"></i> 退出登录</button>
         <div class="theme-controls mobile-theme-controls" role="group" aria-label="主题">
@@ -716,13 +715,12 @@
         <div class="journal-footer"><p id="journalHint" role="status"></p><div class="journal-pagination"><button id="journalPrev" class="console-btn" onclick="reviewAction('journalPage',-1)">上一页</button><span id="journalPage"></span><button id="journalNext" class="console-btn" onclick="reviewAction('journalPage',1)">下一页</button></div></div>
       </div>
     </section>
-    <section id="panel-maintenance" class="hidden">
-      <div class="page-head"><div><h1>更新与备份</h1><p>检查正式版本、备份数据库，并按部署方式执行升级。</p></div><button class="console-btn" onclick="reviewAction('loadUpdate')">检查更新</button></div>
-      <div id="maintenanceInfo" aria-live="polite">点击检查更新获取版本信息。</div>
-    </section>
-    <!-- 设置面板 -->
+    <!-- 设置面板：更新与备份也是设置的一部分 -->
     <section id="panel-settings" class="hidden">
-      <h2 class="font-semibold mb-3">管理员设置</h2>
+      <div class="page-head"><div><h1>设置</h1><p>管理更新与备份、登录密码与高级工具。</p></div><button class="console-btn" onclick="reviewAction('loadUpdate')">检查更新</button></div>
+      <h2 class="font-semibold mb-3">更新与备份</h2>
+      <div id="maintenanceInfo" aria-live="polite">正在检查更新…</div>
+      <h2 class="font-semibold mb-3 mt-4">管理员设置</h2>
       <div class="card p-5 max-w-md browser-password-settings">
         <h3 class="text-sm font-medium mb-3">修改登录密码</h3>
         <input id="oldPwd" type="password" class="w-full border rounded-lg px-3 py-2 mb-2 text-sm" placeholder="当前密码" />

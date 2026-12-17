@@ -216,7 +216,7 @@ docker compose --env-file .env.docker --profile standalone up -d --build
 
 升级执行 `git pull`，再执行 `up -d --build`。`docker compose down` 保留数据，**不要添加 `-v`**。旧版 MySQL 数据不会自动迁入 SQLite；迁移前先备份。沿用 MySQL 时用 Compose override 覆盖 `ADMIN_DATABASE_URL`，地址须从容器内可达。
 
-管理台的「更新与备份」可以检查 GitHub 正式版本、查看 Docker/Linux 升级命令，并下载经过完整性校验的 SQLite 在线备份。MySQL 部署会提供备份命令说明，需先用数据库工具完成备份。当前采用版本检查和手动执行升级，不会从 Web 服务控制宿主机或 Docker。
+管理台「设置 → 更新与备份」可以检查所选渠道（稳定版 / 测试版）的 GitHub 版本、查看 Docker/Linux 升级命令，并下载经过完整性校验的 SQLite 在线备份。MySQL 部署会提供备份命令说明，需先用数据库工具完成备份。当前采用版本检查和手动执行升级，不会从 Web 服务控制宿主机或 Docker。
 
 也可以通过命令行备份 SQLite：
 
@@ -225,6 +225,8 @@ docker compose --env-file .env.docker stop admin
 docker compose --env-file .env.docker cp admin:/data/workbuddy.db ./workbuddy-backup.db
 docker compose --env-file .env.docker start admin
 ```
+
+恢复 SQLite 备份：停止服务后，用备份文件覆盖实际数据库（Docker 为容器内 `/data/workbuddy.db`，桌面版为 `%LOCALAPPDATA%\WorkBuddy2API\workbuddy.db`，源码部署为 `ADMIN_DATABASE_URL` 指向的 `.db` 文件），删除同目录遗留的 `workbuddy.db-wal` / `workbuddy.db-shm`，再启动服务。MySQL 使用 `mysql -h <主机> -u <用户> -p <库名> < workbuddy-backup.sql` 导入。管理台目前只提供备份下载，不提供页面上传覆盖。
 
 容器内检测到的 IP 可能属于 Docker 网桥。远程接入优先使用浏览器当前访问的服务器地址及映射端口；需要局域网访问时填写宿主机 IP。
 

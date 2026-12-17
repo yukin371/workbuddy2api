@@ -293,13 +293,13 @@ function enterApp() {
 
 // Tabs
 // 面板清单与默认面板：默认面板不写进 URL（保持地址栏干净）。
-const TABS = ["journal","maintenance","accounts","credits","usage","keys","models","groups","schedules","growth","logs","client","sync","settings"];
+const TABS = ["journal","accounts","credits","usage","keys","models","groups","schedules","growth","logs","client","sync","settings"];
 const TAB_DEFAULT = "accounts";
-
 /** 从地址栏读当前应显示的面板；非法/缺失一律回落到默认面板。 */
 function _tabFromUrl() {
   let t = null;
   try { t = new URLSearchParams(location.search).get("tab"); } catch (e) { /* 老浏览器兜底 */ }
+  if (t === "maintenance") t = "settings";
   return TABS.includes(t) ? t : TAB_DEFAULT;
 }
 
@@ -316,6 +316,7 @@ function _tabFromUrl() {
 let _tabGeneration = 0;
 
 async function activateTab(name, opts) {
+  if (name === "maintenance") name = "settings";
   if (!TABS.includes(name)) name = TAB_DEFAULT;
   const generation = ++_tabGeneration;
   if (name !== 'logs') stopLogActivity();
@@ -348,7 +349,7 @@ async function activateTab(name, opts) {
   scheduleModelBusy();
 
   // 可选面板在首次进入时再加载资源；切换过快时丢弃过期的加载结果。
-  if (name === "journal" || name === "maintenance") {
+  if (name === "journal" || name === "settings") {
     try { await WBLazy.review(); } catch (error) { toast(error.message, "err"); }
   } else if (name === "growth") {
     try { await WBLazy.growth(); } catch (error) { toast(error.message, "err"); }
@@ -359,13 +360,12 @@ async function activateTab(name, opts) {
 
   // 切到这几个面板时按需拉数据（图表/分组列表/客户端参数不必在首屏就请求）
   if (name === "journal") window.WBReview?.loadJournal(1);
-  if (name === "maintenance") window.WBReview?.loadUpdate();
   if (name === "groups") loadGroups();
   if (name === "usage") loadUsageStats();
   if (name === "credits") loadCreditStats();
   if (name === "logs") openLogsPanel();
   if (name === "client") loadClientProfile();
-  if (name === "settings") loadAppSource();
+  if (name === "settings") { window.WBReview?.loadUpdate(); loadAppSource(); }
   if (name === "models") loadModels();
   if (name === "growth") window.WBGrowthCenter?.enter();
 }

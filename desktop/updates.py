@@ -23,6 +23,13 @@ def normalize_channel(value) -> str:
     return "beta" if str(value or "").strip().lower() in ("beta", "test", "testing", "prerelease") else "stable"
 
 
+def is_beta_version(version: str) -> bool:
+    try:
+        return Version(str(version)).is_prerelease
+    except InvalidVersion:
+        return False
+
+
 def _is_beta(release: dict) -> bool:
     if release.get("prerelease"):
         return True

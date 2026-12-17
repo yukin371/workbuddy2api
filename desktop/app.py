@@ -24,7 +24,7 @@ from desktop.portable_sync import PortableSyncMixin, open_portable_mirror
 from desktop.runtime import configure_node, ensure_node, ensure_webview2
 from desktop.splash import SPLASH
 from desktop.tray import TrayController
-from desktop.updates import CHANNELS, UpdateService, normalize_channel
+from desktop.updates import CHANNELS, UpdateService, is_beta_version, normalize_channel
 
 
 class _NullTray:
@@ -219,7 +219,10 @@ class DesktopAPI(PortableSyncMixin):
         return {"token": token}
 
     def update_channel(self) -> str:
-        return normalize_channel(self.config.get("update_channel"))
+        if self.config.get("update_channel"):
+            return normalize_channel(self.config.get("update_channel"))
+        # Test builds carry a -beta.N version and follow the beta channel until changed.
+        return "beta" if is_beta_version(VERSION) else "stable"
 
     def check_updates(self):
         result = self.updates.check(self.update_channel())
