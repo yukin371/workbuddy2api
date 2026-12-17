@@ -9,7 +9,6 @@ import socket
 import sys
 import threading
 import time
-import urllib.parse
 import urllib.request
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -19,7 +18,7 @@ import webbrowser
 from desktop import updater
 from desktop.backend_runtime import EmbeddedBackend
 from desktop.bridge import Bridge
-from desktop.common import ROOT, VERSION, atomic_json, data_dir, fill_defaults
+from desktop.common import ROOT, VERSION, atomic_json, data_dir, fill_defaults, local_console_url
 from desktop.portable_sync import PortableSyncMixin, open_portable_mirror
 from desktop.runtime import configure_node, ensure_node, ensure_webview2
 from desktop.splash import SPLASH
@@ -167,10 +166,7 @@ class DesktopAPI(PortableSyncMixin):
 
     def save_text(self, filename, text, mime="application/json"):
         """Save only after the owner chooses a destination in the native picker."""
-        current = urllib.parse.urlsplit(self.window.get_current_url() or "")
-        if (current.scheme != "http" or current.netloc != f"127.0.0.1:{self.port}"
-                or current.path != "/admin"
-                or urllib.parse.parse_qs(current.query).get("desktop") != ["1"]):
+        if not local_console_url(self.window.get_current_url(), self.port):
             return {"ok": False, "error": "只允许本地工作台导出文件"}
         if not isinstance(text, str) or len(text.encode("utf-8")) > 32 * 1024 * 1024:
             return {"ok": False, "error": "导出文件过大"}
@@ -208,7 +204,7 @@ class DesktopAPI(PortableSyncMixin):
         return {"report": safe_error_text(report)}
 
     def desktop_login(self):
-        if self.window.get_current_url() != f"http://127.0.0.1:{self.port}/admin?desktop=1":
+        if not local_console_url(self.window.get_current_url(), self.port):
             raise RuntimeError("只允许本地桌面界面登录")
         if not self._console_reported:
             self._console_reported = True

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,6 +23,14 @@ def atomic_json(path: Path, value: dict) -> None:
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
     temp.replace(path)
+
+
+def local_console_url(url: str, port: int) -> bool:
+    """Desktop window is on its own local console page (any tab or query)."""
+    current = urllib.parse.urlsplit(url or "")
+    return (current.scheme == "http" and current.netloc == f"127.0.0.1:{port}"
+            and current.path.rstrip("/") == "/admin"
+            and urllib.parse.parse_qs(current.query).get("desktop") == ["1"])
 
 
 def fill_defaults(path: Path, config: dict, **defaults) -> None:

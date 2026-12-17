@@ -246,6 +246,14 @@ class Checks(unittest.TestCase):
         projected,_=project_responses_chat_body({"messages":[{"role":"user","content":"<system-reminder>runtime only</system-reminder>"}]})
         self.assertNotIn("runtime only",json.dumps(projected))
 
+    def test_desktop_console_url_accepts_tabs_and_rejects_foreign_pages(self):
+        from desktop.common import local_console_url
+        self.assertTrue(local_console_url("http://127.0.0.1:8790/admin?desktop=1&tab=settings",8790))
+        self.assertTrue(local_console_url("http://127.0.0.1:8790/admin/?desktop=1",8790))
+        for url in ("http://127.0.0.1:8790/admin?tab=settings","http://127.0.0.1:8791/admin?desktop=1",
+                    "http://evil.example:8790/admin?desktop=1","http://127.0.0.1:8790/other?desktop=1"):
+            self.assertFalse(local_console_url(url,8790),url)
+
 
 if __name__ == "__main__":
     try:
