@@ -8,8 +8,6 @@
 - 因此对外提供 _effective_group_models()，只返回「组内 ∩ 当前启用」的模型，
   被禁用的模型自动从可用集里隐式排除，不需要手动清理分组。
 """
-from typing import Optional
-
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -52,21 +50,6 @@ def effective_group_models(db: Session, group_id: int) -> set[str]:
         return models  # 无模型规则配置：不额外过滤
     enabled = {m.model_id for m in configs if m.enabled == 1}
     return models & enabled
-
-
-def group_model_map(db: Session) -> dict[int, set[str]]:
-    """一次性取出全部分组的有效模型集合，避免代理热路径上 N+1 查询。"""
-    items = db.query(ModelGroupItem).all()
-    by_group: dict[int, set[str]] = {}
-    for it in items:
-        by_group.setdefault(it.group_id, set()).add(it.model_id)
-    if not by_group:
-        return {}
-    configs = db.query(ModelConfig).all()
-    if not configs:
-        return by_group
-    enabled = {m.model_id for m in configs if m.enabled == 1}
-    return {gid: (models & enabled) for gid, models in by_group.items()}
 
 
 @router.get("")

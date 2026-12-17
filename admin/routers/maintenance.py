@@ -1,6 +1,5 @@
 """Authenticated upgrade guidance and online SQLite backup; no host execution."""
 import os
-import re
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -22,18 +21,11 @@ router = APIRouter(prefix="/api/maintenance", tags=["maintenance"], dependencies
 
 
 @router.get("/update")
-def update_info():
-    from packaging.version import Version, InvalidVersion
-    snapshot = service().check()
-    candidates = []
-    for release in snapshot.get("releases", []):
-        try:
-            version = Version(release["tag"].lstrip("vV"))
-            if not version.is_prerelease and re.fullmatch(r"[vV]?\d+\.\d+\.\d+", release["tag"]):
-                candidates.append((version, release))
-        except (InvalidVersion, KeyError, TypeError):
-            continue
-    latest = max(candidates, key=lambda item: item[0], default=(None, None))[1]
+def update_info(channel: str = "stable"):
+    from desktop.updates import normalize_channel
+    channel = normalize_channel(channel)
+    snapshot = service().check(channel)
+    latest = snapshot.get("latest")
     tag = latest["tag"] if latest else None
     commands = None
     if tag:
@@ -41,8 +33,9 @@ def update_info():
             "docker": f"git status --short\ngit fetch origin --tags\ngit checkout {tag}\ndocker compose --env-file .env.docker up -d --build admin\ndocker compose --env-file .env.docker logs --tail=100 admin",
             "linux": f"git status --short\ngit fetch origin --tags\ngit checkout {tag}\npython -m pip install -r requirements.txt\n# 使用当前部署对应的 systemd / supervisor / 启动脚本重启服务",
         }
-    return {"version": VERSION, "latest": {k: latest.get(k) for k in ("tag", "name", "url", "date")} if latest else None,
-            "available": bool(latest and Version(tag.lstrip("vV")) > Version(VERSION)),
+    return {"version": VERSION, "channel": channel,
+            "latest": {k: latest.get(k) for k in ("tag", "name", "url", "date")} if latest else None,
+            "available": bool(snapshot.get("available")),
             "error": snapshot.get("error", ""), "releases_url": RELEASES_URL,
             "database": engine.dialect.name, "backup_supported": engine.dialect.name == "sqlite",
             "commands": commands,

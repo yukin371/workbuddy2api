@@ -114,22 +114,6 @@ def _now_utc() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-class RetryBudget:
-    """Bound new attempts across models, without imposing a stream lifetime cap."""
-
-    def __init__(self, attempts: int, window_seconds: float) -> None:
-        self.limit = max(1, attempts)
-        self.window = max(1.0, window_seconds)
-        self.started = time.monotonic()
-        self.used = 0
-
-    def available(self) -> bool:
-        return self.used < self.limit and time.monotonic() - self.started < self.window
-
-    def consume(self) -> None:
-        self.used += 1
-
-
 def _as_utc(dt: datetime | None) -> datetime | None:
     """把可能带时区/不带的 datetime 统一成 naive UTC，便于比较。"""
     if dt is None:
@@ -453,13 +437,6 @@ class StickyRouter:
             self._bind[key] = (uid, now)
             return uid
 
-    def unbind(self, key: str) -> bool:
-        """解除绑定（请求失败时调用，让该会话下次重新分配）。"""
-        if not key:
-            return False
-        with self._lock:
-            return self._bind.pop(key, None) is not None
-
     def count(self) -> int:
         with self._lock:
             return len(self._bind)
@@ -542,20 +519,6 @@ def expiry_key(account: Any, now: datetime | None = None) -> tuple:
     if soonest is not None:
         return (EXPIRY_RANK_DATED, soonest.timestamp())
     return (EXPIRY_RANK_EVERGREEN, float("inf"))
-
-
-def sort_by_expiry(cands: list[Any], *, now: datetime | None = None,
-                   secondary=None) -> list[Any]:
-    """按「到期紧迫度优先」排序候选账号，同级内用 `secondary` 决出先后。
-
-    `secondary` 是 `key(account) -> tuple`；缺省时同级内按余额降序
-    （余额多先走，让单个号的额度更可能被用干净）。
-    """
-    now = now or _now_utc()
-    if secondary is None:
-        def secondary(a):
-            return (-int(getattr(a, "balance_remain", 0) or 0),)
-    return sorted(cands, key=lambda a: (expiry_key(a, now), secondary(a)))
 
 
 def weighted_pick(cands: list[dict], *, rand: random.Random | None = None,
@@ -1022,14 +985,3 @@ class PoolRuntime:
 
 
 POOL = PoolRuntime()
-
-
-def _json_probe(body_bytes: bytes) -> dict:
-    """把原始请求体解析成 dict；失败返回空 dict（会话键提取绝不抛异常）。"""
-    if not body_bytes:
-        return {}
-    try:
-        obj = json.loads(body_bytes)
-    except Exception:
-        return {}
-    return obj if isinstance(obj, dict) else {}

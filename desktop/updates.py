@@ -1,22 +1,46 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
 from desktop.common import METADATA, REPOSITORY, RELEASES_URL, VERSION, atomic_json
-from desktop.runtime import download
+from desktop.runtime import download, open_url
+
+CHANNELS = ("stable", "beta")
+ATOM_URL = f"https://github.com/{REPOSITORY}/releases.atom"
+_ATOM = {"atom": "http://www.w3.org/2005/Atom"}
 
 
-def newer(tag: str, current=VERSION) -> bool:
+def normalize_channel(value) -> str:
+    return "beta" if str(value or "").strip().lower() in ("beta", "test", "testing", "prerelease") else "stable"
+
+
+def _is_beta(release: dict) -> bool:
+    if release.get("prerelease"):
+        return True
     try:
-        candidate = Version(tag.lstrip("vV"))
-        return not candidate.is_prerelease and candidate > Version(current)
+        return Version(str(release.get("tag", "")).lstrip("vV")).is_prerelease
+    except InvalidVersion:
+        return False
+
+
+def newer(tag: str, current=VERSION, channel: str = "stable") -> bool:
+    try:
+        candidate = Version(str(tag).lstrip("vV"))
+    except InvalidVersion:
+        return False
+    if candidate.is_prerelease and normalize_channel(channel) != "beta":
+        return False
+    try:
+        return candidate > Version(current)
     except InvalidVersion:
         return False
 
@@ -29,8 +53,35 @@ def release_url(url: str) -> str:
     return url
 
 
+def parse_atom(body: bytes, asset_pattern: str) -> list[dict]:
+    """Read the releases Atom feed when the REST API is rate-limited (60 req/h per IP)."""
+    root = ET.fromstring(body)
+    releases = []
+    for entry in root.findall("atom:entry", _ATOM):
+        link = next((item.get("href") or "" for item in entry.findall("atom:link", _ATOM)
+                     if item.get("rel") == "alternate"), "")
+        marker = f"/{REPOSITORY}/releases/tag/"
+        tag = link.split(marker, 1)[1].strip("/") if marker in link else ""
+        try:
+            version = Version(tag.lstrip("vV"))
+            release_url(link)
+        except (InvalidVersion, ValueError):
+            continue
+        filename = asset_pattern.format(version=tag.lstrip("vV"))
+        asset_url = f"https://github.com/{REPOSITORY}/releases/download/{tag}/{filename}"
+        releases.append({
+            "id": int(hashlib.sha256(tag.encode("utf-8")).hexdigest()[:8], 16),
+            "tag": tag, "name": entry.findtext("atom:title", default=tag, namespaces=_ATOM) or tag,
+            "body": (entry.findtext("atom:content", default="", namespaces=_ATOM) or "")[:100000],
+            "date": entry.findtext("atom:updated", default="", namespaces=_ATOM) or "",
+            "url": link, "asset": {"name": filename, "browser_download_url": asset_url},
+            "checksum": {"name": filename + ".sha256", "browser_download_url": asset_url + ".sha256"},
+            "prerelease": version.is_prerelease, "installable": True})
+    return releases
+
+
 class UpdateService:
-    def __init__(self, base: Path, platform: str | None = None):
+    def __init__(self, base: Path, platform: str | None = None, channel: str = "stable"):
         self.base = base
         self.platform = platform or ("android" if METADATA["asset"].endswith(".apk") else "windows")
         if self.platform not in ("windows", "android"):
@@ -39,6 +90,7 @@ class UpdateService:
         self.asset_pattern = "WorkBuddy2API-{version}-" + suffix
         self.cache = base / f"releases-cache-{self.platform}.json"
         self.lock = threading.Lock()
+        self.channel = normalize_channel(channel)
         self.releases = []
         self.etag = ""
         self.error = ""
@@ -50,71 +102,115 @@ class UpdateService:
         except (OSError, ValueError):
             pass
 
-    def snapshot(self) -> dict:
-        candidates = [r for r in self.releases if newer(r["tag"]) and self.matches_asset(r)]
+    def snapshot(self, channel: str | None = None) -> dict:
+        channel = normalize_channel(channel or self.channel)
+        visible = [r for r in self.releases if channel == "beta" or not _is_beta(r)]
+        candidates = [r for r in visible if newer(r["tag"], channel=channel) and self.matches_asset(r)]
         latest = max(candidates, key=lambda r: Version(r["tag"].lstrip("vV")), default=None)
-        return {"version": VERSION, "platform": self.platform, "releases": self.releases, "latest": latest,
-                "available": latest is not None, "error": self.error,
-                "checked": self.checked, "releases_url": RELEASES_URL}
+        return {"version": VERSION, "platform": self.platform, "channel": channel,
+                "releases": visible, "latest": latest, "available": latest is not None,
+                "error": self.error, "checked": self.checked, "releases_url": RELEASES_URL}
 
     def matches_asset(self, release: dict) -> bool:
         expected = self.asset_pattern.format(version=release["tag"].lstrip("vV"))
         return (release.get("asset") or {}).get("name") == expected
 
-    def check(self) -> dict:
+    def check(self, channel: str | None = None) -> dict:
+        channel = normalize_channel(channel or self.channel)
+        self.channel = channel
         with self.lock:
-            try:
-                # Paginated history is bounded to 100 releases, newest first; no startup blocking.
-                headers = {"User-Agent": "WorkBuddy2API-Desktop", "Accept": "application/vnd.github+json"}
-                if self.etag:
-                    headers["If-None-Match"] = self.etag
-                request = urllib.request.Request(
-                    f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=100", headers=headers)
-                with urllib.request.urlopen(request, timeout=15) as response:
-                    rows = json.load(response)
-                    self.etag = response.headers.get("ETag", "")
-                releases = []
-                for row in rows:
-                    if row.get("draft") or row.get("prerelease"):
-                        continue
-                    tag = str(row.get("tag_name", ""))
-                    filename = self.asset_pattern.format(version=tag.lstrip("vV"))
-                    assets = {a["name"]: a for a in row.get("assets", [])}
-                    asset = assets.get(filename)
-                    checksum = assets.get(filename + ".sha256")
-                    digest = (asset or {}).get("digest", "") or ""
-                    releases.append({"id": row["id"], "tag": tag, "name": row.get("name") or tag,
-                                     "body": (row.get("body") or "暂无更新说明")[:100000],
-                                     "date": row.get("published_at", ""),
-                                     "url": release_url(row["html_url"]), "asset": asset,
-                                     "checksum": checksum,
-                                     "installable": bool(asset and (checksum or digest.startswith("sha256:")))})
-                self.releases = releases
-                atomic_json(self.cache, {"etag": self.etag, "releases": releases})
-                self.error = ""
-            except urllib.error.HTTPError as exc:
-                if exc.code == 304:
-                    self.error = ""
-                else:
-                    self.error = f"检查更新失败（HTTP {exc.code}），稍后可重试"
-            except Exception as exc:
-                self.error = f"检查更新失败：{exc}"
+            error = self._check_api()
+            self.error = "" if not error or self._check_feed() else error
             self.checked = True
-            return self.snapshot()
+            return self.snapshot(channel)
 
-    def stage(self, release_id: int, progress=None) -> Path:
+    def _check_api(self) -> str:
+        try:
+            # Paginated history is bounded to 100 releases, newest first; no startup blocking.
+            headers = {"User-Agent": "WorkBuddy2API-Desktop", "Accept": "application/vnd.github+json"}
+            if self.etag:
+                headers["If-None-Match"] = self.etag
+            request = urllib.request.Request(
+                f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=100", headers=headers)
+            with open_url(request, timeout=15) as response:
+                rows = json.load(response)
+                self.etag = response.headers.get("ETag", "")
+            releases = []
+            for row in rows:
+                if row.get("draft"):
+                    continue
+                tag = str(row.get("tag_name", ""))
+                filename = self.asset_pattern.format(version=tag.lstrip("vV"))
+                assets = {a["name"]: a for a in row.get("assets", [])}
+                asset = assets.get(filename)
+                checksum = assets.get(filename + ".sha256")
+                digest = (asset or {}).get("digest", "") or ""
+                beta_tag = False
+                try:
+                    beta_tag = Version(tag.lstrip("vV")).is_prerelease
+                except InvalidVersion:
+                    pass
+                releases.append({"id": row["id"], "tag": tag, "name": row.get("name") or tag,
+                                 "body": (row.get("body") or "暂无更新说明")[:100000],
+                                 "date": row.get("published_at", ""),
+                                 "url": release_url(row["html_url"]), "asset": asset,
+                                 "checksum": checksum,
+                                 "prerelease": bool(row.get("prerelease")) or beta_tag,
+                                 "installable": bool(asset and (checksum or digest.startswith("sha256:")))})
+            self.releases = releases
+            atomic_json(self.cache, {"etag": self.etag, "releases": releases})
+            return ""
+        except urllib.error.HTTPError as exc:
+            if exc.code == 304:
+                return ""
+            return self._http_message(exc)
+        except Exception as exc:
+            return f"检查更新失败：{exc}"
+
+    def _check_feed(self) -> bool:
+        """Fallback to the public Atom feed; it is not bound to the API rate limit."""
+        try:
+            request = urllib.request.Request(ATOM_URL, headers={"User-Agent": "WorkBuddy2API-Desktop"})
+            with open_url(request, timeout=15) as response:
+                releases = parse_atom(response.read(), self.asset_pattern)
+            if not releases:
+                return False
+            self.releases = releases
+            atomic_json(self.cache, {"etag": self.etag, "releases": releases})
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def _http_message(exc: urllib.error.HTTPError) -> str:
+        detail = ""
+        try:
+            detail = json.loads(exc.read(4096).decode("utf-8", "replace")).get("message", "")
+        except Exception:
+            pass
+        if exc.code == 429 or (exc.code == 403 and "rate limit" in detail.lower()):
+            return "检查更新失败：GitHub API 限流（HTTP %d），已尝试备用发布源" % exc.code
+        return f"检查更新失败（HTTP {exc.code}），稍后可重试"
+
+    def stage(self, release_id: int, progress=None, channel: str | None = None) -> Path:
         # A caller passes a release ID, never a URL or executable path.
+        channel = normalize_channel(channel or self.channel)
         release = next((r for r in self.releases if r["id"] == int(release_id)), None)
-        if (self.platform != "windows" or not release or not newer(release["tag"])
-                or not self.matches_asset(release) or not release["installable"]):
+        allowed = (release is not None and self.matches_asset(release) and release["installable"]
+                   and newer(release["tag"], channel=channel)
+                   and (channel == "beta" or not _is_beta(release)))
+        if self.platform != "windows" or not allowed:
             raise ValueError("该版本没有可校验的 Windows 更新包")
         asset = release["asset"]
         expected = (asset.get("digest") or "").removeprefix("sha256:")
         if release["checksum"]:
             request = urllib.request.Request(release_url(release["checksum"]["browser_download_url"]),
                                              headers={"User-Agent": "WorkBuddy2API-Desktop"})
-            with urllib.request.urlopen(request, timeout=20) as response:
-                expected = response.read(4096).decode("utf-8").strip().split()[0]
+            try:
+                with open_url(request, timeout=20) as response:
+                    expected = response.read(4096).decode("utf-8").strip().split()[0]
+            except Exception as exc:
+                raise ValueError(f"更新校验文件不可用，请稍后重试或前往 Releases 下载：{exc}") from exc
         if len(expected) != 64 or any(c not in "0123456789abcdefABCDEF" for c in expected):
             raise ValueError("更新包 SHA256 无效")
         directory = self.base / "updates"

@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 from datetime import datetime
-from typing import Any, Callable
+from typing import Callable
 
 #: 已完成任务在内存里保留多久（秒），供前端取最终结果
 _KEEP_DONE_SECONDS = 1800

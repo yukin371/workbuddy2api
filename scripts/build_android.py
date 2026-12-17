@@ -38,15 +38,7 @@ def mobile_html(html: str) -> str:
     settings = (ROOT / "android/web/settings.html").read_text(encoding="utf-8")
     html = re.sub(r'<section id="panel-sync".*?</section>', lambda _: settings, html, flags=re.S)
     html = html.replace('</svg> 同步设置</button>', '</svg> 设置</button>')
-    html = re.sub(r'/\* ==================== 线上同步设置.*?(?=/\* ==================== 客户端参数)',
-                  'function loadSyncConfig() {}\n\n', html, flags=re.S)
     html = re.sub(r'<button\b[^>]*onclick="scanLocal\(\)".*?</button>', '', html, flags=re.S)
-    html = re.sub(r'^.*\[`injectAcc\(.*\n', '', html, flags=re.M)
-    html = re.sub(r'async function injectAcc\(.*?(?=/\* 猫猫旅行)', '', html, flags=re.S)
-    html = re.sub(r'/\* 扫描本机账号.*?(?=async function refreshAll\()', '', html, flags=re.S)
-    html = re.sub(r'/\* ==================== 客户端参数.*?(?=/\* ==================== 定时任务)', '', html, flags=re.S)
-    html = html.replace(',"client"', '').replace(',"settings"', '')
-    html = re.sub(r'^.*if \(name === "(?:client|settings)"\).*\n', '', html, flags=re.M)
     html = re.sub(r'<button\b[^>]*data-tab="settings".*?</button>', '', html, flags=re.S)
     html = html.replace('登录新账号，或从本机与备份中恢复已有账号。', '手机号登录或浏览器授权，账号保存在这台手机。')
     html = html.replace('新版加密、旧版明文及 .info.bak-时间戳备份', '旧版明文及 .info.bak-时间戳备份')
@@ -57,6 +49,24 @@ def mobile_html(html: str) -> str:
                         '<link rel="stylesheet" href="/static/desktop.css" /><link rel="stylesheet" href="/static/mobile.css" />')
     html = html.replace('</body>', '<script src="/static/mobile.js"></script><script src="/static/mobile_settings.js"></script>\n</body>')
     return html
+
+
+def mobile_scripts(static: Path) -> None:
+    """Strip desktop-only panels and account tools from the split console scripts."""
+    core = static / "console-core.js"
+    text = core.read_text(encoding="utf-8")
+    text = text.replace(',"client"', '').replace(',"settings"', '')
+    text = re.sub(r'^.*if \(name === "(?:client|settings)"\).*\n', '', text, flags=re.M)
+    core.write_text(text, encoding="utf-8")
+
+    accounts = static / "console-accounts.js"
+    text = accounts.read_text(encoding="utf-8")
+    text = re.sub(r'^.*\[`injectAcc\(.*\n', '', text, flags=re.M)
+    text = re.sub(r'async function injectAcc\(.*?(?=/\* 猫猫旅行)', '', text, flags=re.S)
+    text = re.sub(r'/\* 扫描本机账号.*?(?=async function refreshAll\()', '', text, flags=re.S)
+    accounts.write_text(text, encoding="utf-8")
+
+    (static / "console-sync-client.js").write_text("function loadSyncConfig() {}\n", encoding="utf-8")
 
 
 def prepare() -> None:
@@ -89,6 +99,7 @@ def prepare() -> None:
     shutil.copytree(ROOT / "admin/data", staging / "admin/data")
     index = staging / "admin/static/index.html"
     index.write_text(mobile_html(index.read_text(encoding="utf-8")), encoding="utf-8")
+    mobile_scripts(staging / "admin/static")
     for name in ("mobile.js", "mobile.css", "mobile_settings.js"):
         shutil.copy2(ROOT / "android/web" / name, staging / "admin/static" / name)
     for name in ("android_runtime.py", "mobile_http.py"):

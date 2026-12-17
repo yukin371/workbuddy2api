@@ -22,3 +22,10 @@ def atomic_json(path: Path, value: dict) -> None:
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
     temp.replace(path)
+
+
+def fill_defaults(path: Path, config: dict, **defaults) -> None:
+    missing = {key: value for key, value in defaults.items() if key not in config}
+    if missing:
+        config.update(missing)
+        atomic_json(path, config)

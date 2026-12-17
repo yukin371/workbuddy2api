@@ -15,7 +15,7 @@ from admin.models import SystemSetting
 from admin.routers import (accounts, credits, groups,
                            growth, keys, login as login_router, logs, models,
                            proxy, schedules, stats, sync)
-from admin.ratelimit import (clear_failures, get_client_ip, get_trusted_client_ip,
+from admin.ratelimit import (clear_failures, get_trusted_client_ip,
                              is_locked, record_failure)
 from admin.security import (
     create_admin_token,
@@ -178,18 +178,14 @@ def _startup():
     except Exception:
         logger.exception("手机号登录会话回收线程启动失败（不影响其它功能）")
 
-    # 预热 Turing Shield 设备指纹 token（X-Device-Token）。
-    # 不预热的话，第一个请求会拿到 None（后台线程还没算完），
-    # 被上游判为「非官方客户端」→ 11128，还会触发负缓存，后续 5 分钟全部失败。
+    # 后台线程预热 Turing Shield 设备指纹 token（X-Device-Token）。
+    # 同步等待会阻塞 uvicorn 就绪（node 调用最坏等到 8s 超时），桌面首屏因此
+    # 迟迟打不开；warmup 幂等，首个请求在缓存未命中时快速降级、不阻塞事件循环。
     try:
-        from admin.turing_token import get_device_token
-        tok = get_device_token(force=True)
-        if tok:
-            logger.info("Turing 设备指纹预热成功（X-Device-Token 就绪）")
-        else:
-            logger.warning("Turing 设备指纹预热失败，X-Device-Token 为空")
+        from admin.turing_token import warmup
+        warmup()
     except Exception:
-        logger.warning("Turing 设备指纹预热异常（不影响其它功能）")
+        logger.warning("Turing 设备指纹预热启动异常（不影响其它功能）")
 
     # 未配置登录凭据时给出醒目告警：此时后台登录一律 503，不会退化成空口令
     if not settings.ADMIN_USERNAME or not settings.ADMIN_PASSWORD:

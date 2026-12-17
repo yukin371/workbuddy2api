@@ -48,7 +48,6 @@ import os
 import sys
 import threading
 import time
-from pathlib import Path
 from typing import Any
 
 _logger = logging.getLogger(__name__)

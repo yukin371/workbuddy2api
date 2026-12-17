@@ -82,5 +82,15 @@
 .wb-release-markdown hr{border:0;border-top:1px solid var(--border);margin:16px 0}
 .wb-update-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px}
 .wb-update-toggle{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg);margin:10px 0 2px;cursor:pointer}
+.wb-update-channels{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0 0}
+.wb-update-channels .wb-update-meta{margin:0}
+.wb-update-channels button.active{border-color:var(--brand-ink);background:var(--surface-2);color:var(--brand-ink);font-weight:600}
 .wb-update-dialog a{color:var(--brand-ink);text-decoration:underline;font-size:13px}
 @media(max-width:767px){.side-foot .version-button{display:block}.wb-update-dialog{padding:18px}}
+.maintenance-controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:18px}
+.maintenance-channels{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;font-size:12px;color:var(--fg-muted)}
+.maintenance-channels>span{margin-right:3px}
+.maintenance-channels .console-btn{height:30px;padding:0 10px;border-color:transparent;background:var(--surface-2);color:var(--fg-muted)}
+.maintenance-channels .console-btn.active{border-color:var(--brand);background:var(--brand-soft);color:var(--brand-ink);font-weight:600}
+.maintenance-toggle{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--fg);cursor:pointer}
+.maintenance-toggle input{accent-color:var(--brand)}

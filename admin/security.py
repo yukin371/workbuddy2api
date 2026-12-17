@@ -9,7 +9,6 @@ import jwt
 from fastapi import Header, HTTPException
 
 from admin.config import settings
-from admin.db import SessionLocal
 from admin.models import ApiKey
 
 

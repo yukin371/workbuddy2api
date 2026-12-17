@@ -217,6 +217,8 @@ window.WBDateTimePicker = (() => {
   return {attach, sync, close, destroyWithin};
 })();
 
-document.addEventListener('DOMContentLoaded', () => {
+function attachAllDatePickers() {
   document.querySelectorAll('input[data-date-picker]').forEach(input => WBDateTimePicker.attach(input.id));
-});
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', attachAllDatePickers);
+else attachAllDatePickers();

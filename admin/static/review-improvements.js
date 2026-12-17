@@ -98,19 +98,39 @@ window.WBReview = (() => {
   async function loadUpdate() {
     const mine = ++updateGeneration;
     const panel = document.getElementById('maintenanceInfo');
-    panel.textContent = '正在检查正式版本…';
+    panel.textContent = '正在检查更新…';
+    const bridge = window.pywebview?.api;
+    let settings = null;
+    if (bridge?.update_settings) {
+      try { settings = await bridge.update_settings(); } catch (_) { settings = null; }
+    }
+    const channel = settings?.channel === 'beta' ? 'beta' : 'stable';
     try {
-      const data = await json('/api/maintenance/update');
+      const data = await json('/api/maintenance/update?channel=' + channel);
       if (mine !== updateGeneration) return;
-      const status = data.error || !data.latest ? '版本检查未完成' : data.available ? '有新版本可升级' : '暂无新版本';
+      const available = !!data.available;
+      const status = data.error || !data.latest ? '版本检查未完成' : available ? '有新版本可升级' : '暂无新版本';
       const warning = !!data.error || !data.latest;
+      const latestLabel = channel === 'beta' ? '最新测试版' : '最新正式版';
+      const settingsRow = settings ?
+        '<div class="maintenance-channels" role="group" aria-label="更新渠道"><span>更新渠道</span>' +
+        [['stable','稳定版','只接收正式版'],['beta','测试版','包含预发布版本']].map(([value,text,hint]) =>
+          '<button type="button" class="console-btn' + (channel === value ? ' active' : '') + '" aria-pressed="' + (channel === value) +
+          '" title="' + hint + '" onclick="WBReview.setUpdateChannel(\'' + value + '\')">' + text + '</button>').join('') +
+        '</div><label class="maintenance-toggle"><input type="checkbox" id="maintenanceAutoUpdate"' +
+        (settings.auto_update ? ' checked' : '') +
+        ' onchange="WBReview.toggleAutoUpdate(this.checked)">自动更新（启动时自动检查并安装）</label>' : '';
       panel.innerHTML = '<section class="card maintenance-version"><div class="maintenance-version-head"><div><span class="maintenance-eyebrow">软件版本</span><h2>保持更新，安心使用</h2></div><span class="maintenance-status ' +
-        (warning ? 'warning' : data.available ? 'available' : '') + '"><i class="fa-solid ' +
-        (warning ? 'fa-circle-exclamation' : data.available ? 'fa-arrow-up' : 'fa-check') + '" aria-hidden="true"></i>' + status +
+        (warning ? 'warning' : available ? 'available' : '') + '"><i class="fa-solid ' +
+        (warning ? 'fa-circle-exclamation' : available ? 'fa-arrow-up' : 'fa-check') + '" aria-hidden="true"></i>' + status +
         '</span></div><div class="maintenance-version-values"><div><span>当前版本</span><strong>' + esc(data.version) +
-        '</strong></div><div><span>最新正式版</span><strong>' + esc(data.latest?.tag || '暂未获取') +
-        '</strong></div><a class="console-btn" href="' + esc(data.releases_url) +
+        '</strong></div><div><span>' + latestLabel + '</span><strong>' + esc(data.latest?.tag || '暂未获取') +
+        '</strong></div>' +
+        (available && bridge ? '<button type="button" class="console-btn primary" onclick="window.WBDesktop&&WBDesktop.openUpdates()">立即更新</button>' : '') +
+        '<a class="console-btn" href="' + esc(data.releases_url) +
         '" target="_blank" rel="noopener noreferrer">版本与更新公告<i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a></div>' +
+        '<div class="maintenance-controls"><button type="button" class="console-btn" onclick="WBReview.loadUpdate()"><i class="fa-solid fa-rotate" aria-hidden="true"></i>手动检查更新</button>' +
+        settingsRow + '</div>' +
         (data.error ? '<p class="maintenance-error">' + esc(data.error) + '</p>' : '') + '</section>' +
         '<section class="card maintenance-step"><div class="maintenance-step-head"><span class="maintenance-step-number">01</span><div><h2>备份数据</h2><p>升级前先保存一份数据库备份，便于恢复账号与配置。</p></div><span class="maintenance-db">' +
         esc(String(data.database || (data.backup_supported ? 'sqlite' : '数据库')).toUpperCase()) + '</span></div>' +
@@ -129,6 +149,28 @@ window.WBReview = (() => {
         '<p class="maintenance-deploy-note">先确认 <code>git status</code> 没有未处理的本地改动。NAS 可在容器管理器重新构建并重启，保留 <code>/data</code> 数据卷。</p></section>';
       selectInstall(data.commands?.[installMethod] ? installMethod : data.commands?.docker ? 'docker' : 'linux');
     } catch (error) { if (mine === updateGeneration) panel.textContent = error.message; }
+  }
+  async function setUpdateChannel(value) {
+    const bridge = window.pywebview?.api;
+    if (!bridge?.set_update_channel) return;
+    try {
+      const result = await bridge.set_update_channel(value);
+      if (result?.error) throw new Error(result.error);
+      await loadUpdate();
+    } catch (error) { toast(error.message, 'err'); }
+  }
+  async function toggleAutoUpdate(enabled) {
+    const bridge = window.pywebview?.api, box = document.getElementById('maintenanceAutoUpdate');
+    if (!bridge?.set_auto_update) return;
+    try {
+      const result = await bridge.set_auto_update(enabled);
+      if (result?.error) throw new Error(result.error);
+      if (box) box.checked = !!result.auto_update;
+      toast(result.auto_update ? '已开启自动更新：启动时自动检查并安装新版本' : '已关闭自动更新：仅手动检查时提示新版本', 'ok');
+    } catch (error) {
+      if (box) box.checked = !enabled;
+      toast(error.message, 'err');
+    }
   }
   async function backup() {
     try {
@@ -149,9 +191,6 @@ window.WBReview = (() => {
     if (value !== null && (!Number.isInteger(value) || value < 0 || value > 2147483647)) return toast('请输入非负整数或留空','err');
     try { await json('/api/accounts/' + id, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({max_in_flight:value})}); closeModal(); loadAccounts(); } catch (error) { toast(error.message,'err'); }
   }
-  return {loadJournal, resetJournal, journalPage:delta => loadJournal(Math.max(1,page+delta)), loadUpdate, selectInstall, backup, accountLimit, saveLimit};
+  return {loadJournal, resetJournal, journalPage:delta => loadJournal(Math.max(1,page+delta)), loadUpdate,
+          setUpdateChannel, toggleAutoUpdate, selectInstall, backup, accountLimit, saveLimit};
 })();
-document.addEventListener('DOMContentLoaded', () => {
-  if (document.documentElement.dataset.activeTab === 'journal') WBReview.loadJournal(1);
-  if (document.documentElement.dataset.activeTab === 'maintenance') WBReview.loadUpdate();
-});

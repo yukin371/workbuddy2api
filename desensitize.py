@@ -315,16 +315,6 @@ def desensitize_text(text: str) -> str:
     return _PATTERN.sub(lambda m: _zero_width_split(m.group(0)), text)
 
 
-def _iter_text_blocks(content):
-    """遍历 OpenAI content（字符串或 [{type, text}, ...]）里的文本块，返回 (容器, key)。"""
-    if isinstance(content, str):
-        yield content, None  # 字符串：调用方直接替换
-    elif isinstance(content, list):
-        for blk in content:
-            if isinstance(blk, dict) and blk.get("type") == "text":
-                yield blk, "text"
-
-
 def _content_to_text(content) -> str:
     """把字符串或 content blocks 规整成纯文本，便于识别注入模板。"""
     text = content if isinstance(content, str) else ""

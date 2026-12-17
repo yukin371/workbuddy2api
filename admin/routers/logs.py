@@ -328,13 +328,6 @@ def _resolve_ids_by_name(db: Session, model, term: str,
     return [r[0] for r in q.limit(500).all()]
 
 
-def _resolve_single_id(db: Session, model, term: str,
-                       fields: tuple[str, ...]) -> Optional[int]:
-    """按名称精确解析单个 id（导出用：导出 CSV 不应因为模糊匹配而炸成几十万行）。"""
-    ids = _resolve_ids_by_name(db, model, term, fields)
-    return ids[0] if ids else None
-
-
 def _name_maps(db: Session, key_ids: set[int], acc_ids: set[int]) -> tuple[dict, dict]:
     """只取用到的 id 的名称映射（避免每次分页都全表拉）。"""
     key_names: dict[int, str] = {}

@@ -30,6 +30,12 @@ a = Analysis([str(root / 'desktop_entry.py')], pathex=[str(root)], datas=datas, 
              excludes=['tkinter', 'PyQt5', 'PyQt6', 'PySide2', 'PySide6', 'cefpython3',
                        'cairosvg', 'resvg_py', 'numpy', 'scipy', 'matplotlib', 'pytest',
                        'IPython', 'watchfiles', 'websockets', 'httptools'], noarchive=False)
+# pystray only needs ICO decoding; Pillow's optional codec binaries add ~10 MB
+# to every onefile extraction and the desktop shell never uses them.
+_unused_pil = ('pil._avif', 'pil._webp', 'pil._imagingft', 'pil._imagingcms',
+               'pil._imagingtk', 'pil._imagingmath')
+a.binaries = [entry for entry in a.binaries
+              if not entry[0].replace('\\', '.').lower().startswith(_unused_pil)]
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name=name, debug=False,
           bootloader_ignore_signals=False, strip=False, upx=False, console=False,

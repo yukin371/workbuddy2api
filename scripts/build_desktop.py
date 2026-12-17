@@ -26,9 +26,11 @@ def main():
     import resvg_py
     from PIL import Image
     version = json.loads((ROOT / "desktop/version.json").read_text(encoding="utf-8"))["version"]
-    parts = tuple(int(v) for v in version.split("."))
-    if len(parts) != 3:
-        raise SystemExit("desktop/version.json must contain a stable x.y.z version")
+    import re
+    from packaging.version import Version
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?", version):
+        raise SystemExit("desktop/version.json must be x.y.z or x.y.z-beta.N for a test build")
+    parts = tuple(Version(version).release[:3])
     assets = ROOT / "desktop/assets"
     png = resvg_py.svg_to_bytes(svg_string=(assets / "app.svg").read_text(encoding="utf-8"),
                                 width=256, height=256)

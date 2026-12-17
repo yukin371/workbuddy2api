@@ -161,14 +161,6 @@ def snapshot():
                 "scope": "process_local"}
 
 
-def _valid_key_id(token):
-    from admin.db import SessionLocal
-    from admin.security import get_key_row
-    with SessionLocal() as db:
-        row = get_key_row(db, token)
-        return str(row.id) if row and row.status == "active" else None
-
-
 def _key_admission_params(token):
     """解析 token → (key_id, rate, concurrent)。
 

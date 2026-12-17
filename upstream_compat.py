@@ -1085,10 +1085,6 @@ class StreamCommitBuffer:
         self._pending = b""
         return out
 
-    @property
-    def has_pending(self) -> bool:
-        return bool(self._pending)
-
 
 # ---------------------------------------------------------------------------
 # 10. 第三方 harness 兼容（DeepSeek Harness / pi-ai / Codex 等）
@@ -1176,9 +1172,6 @@ def normalize_prompt_templates(obj: dict) -> int:
             elif isinstance(value, (dict, list)):
                 pending.append(value)
     return count
-
-
-_UPSTREAM_IMAGE_BLOCK_TYPES = ("input_image", "image", "image_url")
 
 
 def _chat_image_block(block: dict) -> dict:

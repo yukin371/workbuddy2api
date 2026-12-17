@@ -5,6 +5,7 @@ import hashlib
 import os
 import subprocess
 import tempfile
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -18,11 +19,34 @@ NODE_SOURCES = [f"https://npmmirror.com/mirrors/node/v{NODE_VERSION}/{NODE_ARCHI
                 f"https://nodejs.org/dist/v{NODE_VERSION}/{NODE_ARCHIVE}"]
 
 
+def _connection_failure(exc) -> bool:
+    reason = getattr(exc, "reason", exc)
+    return isinstance(reason, ConnectionError) or getattr(reason, "winerror", None) in (10051, 10054, 10060, 10061)
+
+
+def open_url(request, timeout=30):
+    """Open an HTTP request, falling back to a direct connection if a proxy fails.
+
+    Desktop processes can inherit short-lived HTTP(S)_PROXY variables (local
+    tooling proxies); when such a proxy closes, every request dies with
+    WinError 10061 even though a direct GitHub connection works.
+    """
+    try:
+        return urllib.request.urlopen(request, timeout=timeout)
+    except urllib.error.HTTPError:
+        raise
+    except (urllib.error.URLError, OSError) as exc:
+        if not _connection_failure(exc):
+            raise
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return direct.open(request, timeout=timeout)
+
+
 def download(url: str, target: Path, progress=None, max_bytes=300 * 1024 * 1024) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "WorkBuddy2API-Desktop"})
     digest = hashlib.sha256()
     done = 0
-    with urllib.request.urlopen(request, timeout=30) as response, target.open("wb") as out:
+    with open_url(request, timeout=30) as response, target.open("wb") as out:
         total = int(response.headers.get("Content-Length", 0))
         if total > max_bytes:
             raise ValueError("下载文件超出大小限制")

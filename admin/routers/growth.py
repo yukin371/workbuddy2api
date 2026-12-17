@@ -16,7 +16,6 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from admin import backend, growth_plans, jobrunner
-from admin.config import settings
 from admin.db import SessionLocal, get_db
 from admin.models import Account
 from admin.security import require_admin

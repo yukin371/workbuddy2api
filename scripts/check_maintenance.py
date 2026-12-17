@@ -30,7 +30,7 @@ os.environ.update(WORKBUDDY_DESKTOP="1", ADMIN_DATABASE_URL="sqlite:///" + (Path
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from admin.db import Base, engine, SessionLocal, init_db
-from admin.models import Account, CreditEvent, GrowthPlanRecord, SystemSetting
+from admin.models import Account, CreditEvent, GrowthPlanRecord
 from admin import credit_journal
 from admin.growth_center import record_result
 from admin.routers import maintenance, accounts
@@ -175,7 +175,8 @@ class Checks(unittest.TestCase):
 
     def test_update_release_without_client_assets(self):
         self.assertEqual(self.client.get("/api/maintenance/update").status_code,401)
-        fake=Mock();fake.check.return_value={"releases":[{"tag":"v9.0.0","name":"next","url":"https://github.com/xiaofan6ya/workbuddy2api/releases/tag/v9.0.0"},{"tag":"invalid"},{"tag":"v99.0.0rc1"}],"error":""}
+        latest={"tag": "v9.0.0", "name": "next", "url": "https://github.com/xiaofan6ya/workbuddy2api/releases/tag/v9.0.0", "date": ""}
+        fake=Mock();fake.check.return_value={"releases":[{"tag":"v9.0.0","name":"next","url":latest["url"]},{"tag":"invalid"},{"tag":"v99.0.0rc1"}],"latest":latest,"available":True,"error":""}
         with patch.object(maintenance,"service",return_value=fake):
             data=self.client.get("/api/maintenance/update",headers=self.headers).json()
         self.assertEqual(data["latest"]["tag"],"v9.0.0")

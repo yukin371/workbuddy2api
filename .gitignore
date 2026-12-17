@@ -43,6 +43,7 @@ logs/
 # build/ 与 .desktop-build/ 是打包中间物和独立 venv，
 # android 的两个 build/ 是 Gradle 产物。它们都能由源码重建。
 dist/
+dist-*/
 build/
 .desktop-build/
 android/build/

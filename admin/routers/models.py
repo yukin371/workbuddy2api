@@ -5,7 +5,6 @@
   2. 在列表中启用/禁用特定模型
   3. 代理转发时自动过滤不在白名单内的模型
 """
-import httpx
 import json
 import time
 import threading

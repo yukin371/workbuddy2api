@@ -86,6 +86,46 @@ window.WBDesktop = (() => {
       });
       toggle.append(box, element('span', '自动更新：启动时自动检查、下载并安装新版本'));
       dialog.append(toggle);
+      if (releases?.portable_sync_available) {
+        const portable = element('label', undefined, 'wb-update-toggle');
+        const pbox = element('input'); pbox.type = 'checkbox'; pbox.checked = !!releases?.portable_sync;
+        pbox.addEventListener('change', async () => {
+          const status = document.getElementById('wbUpdateStatus');
+          try {
+            const result = await pywebview.api.set_portable_sync(pbox.checked);
+            if (result.error) throw new Error(result.error);
+            if (releases) releases.portable_sync = !!result.portable_sync;
+            if (status) status.textContent = result.portable_sync
+              ? '已开启便携数据备份：账号与配置会同步到 EXE 同目录 data/，请勿上传或分享该文件夹'
+              : '已关闭便携数据备份：不再写入 data/；已有文件如需清除请手动删除';
+          } catch (error) {
+            pbox.checked = !pbox.checked;
+            if (status) status.textContent = error.message;
+          }
+        });
+        portable.append(pbox, element('span', '便携数据备份：同步账号与配置到 EXE 同目录 data/（含敏感凭据，复制文件夹可迁移）'));
+        dialog.append(portable);
+      }
+      const channels = element('div', undefined, 'wb-update-channels');
+      channels.append(element('span', '更新渠道', 'wb-update-meta'));
+      for (const [value, text, hint] of [['stable', '稳定版', '只接收正式版'], ['beta', '测试版', '包含预发布版本']]) {
+        const active = (releases?.channel || 'stable') === value;
+        const choice = button(text, async () => {
+          if (active) return;
+          try {
+            const result = await pywebview.api.set_update_channel(value);
+            if (result.error) throw new Error(result.error);
+            if (releases) releases.channel = result.channel;
+            await check();
+          } catch (error) {
+            const status = document.getElementById('wbUpdateStatus');
+            if (status) status.textContent = error.message;
+          }
+        });
+        choice.classList.toggle('active', active); choice.setAttribute('aria-pressed', String(active)); choice.title = hint;
+        channels.append(choice);
+      }
+      dialog.append(channels, element('p', '稳定版仅推送正式版，减少更新打扰；测试版提前接收预发布版本。', 'wb-update-meta'));
     }
     const actions = element('div', undefined, 'wb-update-actions');
     actions.append(button('重新检查', () => check()), link('打开 Releases', releases?.releases_url || ''));
@@ -190,8 +230,13 @@ window.WBDesktop = (() => {
       } finally { polling = false; }
     }, 1000);
   }
-  function showUpdates(auto = false) {
+  async function ensureReleaseNotes() {
+    if (window.WBReleaseNotes) return;
+    try { await window.WBLazy?.releaseNotes(); } catch (_) { /* 回退为纯文本更新说明 */ }
+  }
+  async function showUpdates(auto = false) {
     startupPrompt = auto;
+    await ensureReleaseNotes();
     if (!dialog) {
       dialog = element('dialog', undefined, 'wb-update-dialog');
       dialog.setAttribute('aria-label', '版本与更新'); document.body.append(dialog);
@@ -201,7 +246,7 @@ window.WBDesktop = (() => {
     render(); if (!dialog.open) dialog.showModal();
   }
   async function openUpdates() {
-    showUpdates();
+    await showUpdates();
     await check();
   }
   async function initializeNative() {

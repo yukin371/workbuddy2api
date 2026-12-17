@@ -10,11 +10,10 @@ import time
 import uuid
 import unicodedata
 from contextlib import contextmanager
-from datetime import datetime
 
 import httpx
 
-from converter import BACKEND, CredentialError, CredentialManager  # 复用既有后端鉴权 / 刷新 / 模型 / 额度逻辑
+from converter import BACKEND, CredentialManager  # 复用既有后端鉴权 / 刷新 / 模型 / 额度逻辑
 
 #: 项目根加入 sys.path，便于导入根目录的 wb_install（与 converter 同级）。
 #: admin 包可能在 `uvicorn admin.server:app` 下被导入，此时根目录不一定在
@@ -42,8 +41,6 @@ from admin import client_profile as cprofile  # noqa: E402  客户端参数档�
 ARDOT_CREATED_RE = re.compile(
     r"Created Ardot design file:\s*(.+?),\s*fileId\s+(\d+),\s*url\s+(https?://[^\s\"'\\]+)", re.I)
 ARDOT_FILE_ID_RE = re.compile(r"\bfileId\s+(\d+)\b", re.I)
-ARDOT_FILE_URL_RE = re.compile(r"\burl\s+(https?://[^\s\"'\\]+)", re.I)
-ARDOT_OPENING_RE = re.compile(r"\bOpening Ardot editor for file\s+(\d+)\b", re.I)
 ARDOT_FILE_IN_PATH_RE = re.compile(r"/file/(\d+)/?$")
 
 #: Ardot 画布分享/打开 URL 的 origin（与官方 resolveArdotEndpoint 的 prod 一致）。
@@ -448,9 +445,6 @@ class AccountSession:
     # 成长计划的轻量接口。它们全部复用当前 AccountSession，调度器逐号
     # 直接调用，不经过账号池选号（否则长期低权重账号永远不会活跃）。
     # ------------------------------------------------------------------
-
-    def growth_energy(self) -> dict:
-        return self._growth("GET", "/activity/growth/energy")
 
     def growth_buddy_quota(self) -> dict:
         return self._growth("GET", "/activity/growth/buddy/quota")
@@ -1511,10 +1505,6 @@ class AccountSession:
             "messageErrorCode": "", "finishReason": "stop",
             "rootRequestId": req_id, "parentConversationId": conv})
         return ev
-
-    def get_token_expiry(self) -> int:
-        """返回 token 到期时间戳（毫秒），0 表示未知。"""
-        return self._sess_auth().get("expiresAt") or 0
 
     def _ardot_connector_headers(self) -> dict:
         """调 connector/oauth 接口所需的头（账号自身凭据 + 业务域）。"""

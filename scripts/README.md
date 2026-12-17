@@ -6,6 +6,7 @@
 | --- | --- |
 | `build_desktop.py` | 构建 Windows EXE；建议通过根目录 `build.bat` 统一构建 |
 | `build_android.py` | 暂存安卓端源码并构建 APK；可用 `--prepare-only` 仅生成暂存目录 |
+| `deploy_desktop_local.py` | 本地部署桌面 EXE：关闭旧实例后复用 `desktop/apply-update.ps1` 交接脚本完成备份、替换、启动、就绪校验与失败回滚 |
 | `check_runtime.py` | 使用临时空数据库检查服务启动及批量参数校验；安卓构建自动在固定依赖环境中运行 |
 | `daemon.ps1` | Windows 服务启动、状态检查、停止与守护 |
 | `watchdog.sh` | Linux HTTP 探活与异常重启，支持通过 `WB_*` 环境变量配置路径、用户和端口 |
@@ -14,6 +15,12 @@
 | `asar_slice.py` | 列出、读取或抽取本机 ASAR 文件及字节区间 |
 
 ## 构建与守护
+
+本地重新编译后可直接部署到运行目录（默认 `D:/workbuddy2api`），自动完成关闭、备份、启动与健康校验，失败会恢复旧版本并重新启动：
+
+```powershell
+python scripts/deploy_desktop_local.py --source dist-1.14.3
+```
 
 ```powershell
 .\build.bat --version 1.0.4

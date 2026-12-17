@@ -4,7 +4,7 @@ plugins {
 }
 
 def metadata = new groovy.json.JsonSlurper().parse(file('../../desktop/version.json'))
-def versionParts = metadata.version.tokenize('.').collect { it as int }
+def versionParts = metadata.version.replaceAll(/-.*/, '').tokenize('.').collect { it as int }
 android {
     namespace 'io.github.xiaofan6ya.workbuddy2api'
     compileSdk 35

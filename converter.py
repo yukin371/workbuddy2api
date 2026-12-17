@@ -613,7 +613,6 @@ DEFAULT_MODELS = [
 
 # 后端资源缓存（TTL，秒）
 _RESOURCE_CACHE_TTL = 60.0
-_MODELS_CACHE = {"ts": 0.0, "data": None, "error": None}
 _BALANCE_CACHE = {"ts": 0.0, "data": None, "error": None}
 
 # 后端请求体里出现过的额外字段（透传时若客户端给了就保留）
@@ -697,23 +696,8 @@ def _cred() -> CredentialManager:
     return CONFIG["cred"]
 
 
-def _cached_models(cred) -> list[dict]:
-    """带 TTL 缓存的真实模型列表；失败时抛异常由调用方回退。"""
-    global _MODELS_CACHE
-    now = time.time()
-    if _MODELS_CACHE["data"] is not None and now - _MODELS_CACHE["ts"] < _RESOURCE_CACHE_TTL:
-        return _MODELS_CACHE["data"]
-    try:
-        models = cred.fetch_models()
-    except Exception as e:
-        _MODELS_CACHE["error"] = str(e)
-        raise
-    _MODELS_CACHE = {"ts": now, "data": models, "error": None}
-    return models
-
-
-# 规范化后的模型目录缓存（含能力元数据）。与 _MODELS_CACHE 同 TTL，
-# 但存的是 upstream_compat.normalize_catalog 的结果，供 /v1/models 与
+# 规范化后的模型目录缓存（含能力元数据），TTL 与 _BALANCE_CACHE 一致；
+# 存的是 upstream_compat.normalize_catalog 的结果，供 /v1/models 与
 # reasoning_effort 归一使用。
 _CATALOG_CACHE = {"ts": 0.0, "data": None}
 
@@ -1268,13 +1252,6 @@ async def _stream_upstream(url: str, headers: dict, body: dict,
          + f" | tokens={usage.get('total_tokens', '?')}")
     # 完整原始 SSE（后端返回的全部内容）
     _log(f"{prefix}── RESPONSE RAW SSE ──\n{b''.join(raw_parts).decode('utf-8','replace')}")
-
-
-def _safe_err(r: httpx.Response) -> dict:
-    try:
-        return {"error": r.json()}
-    except Exception:
-        return {"error": {"message": r.text[:500], "type": "upstream_error", "code": r.status_code}}
 
 
 def _err_event(msg: bytes, status: int) -> bytes:

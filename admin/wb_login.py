@@ -62,7 +62,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import secrets
 import threading
 import time
 import urllib.parse
@@ -82,9 +81,6 @@ _logger = logging.getLogger("admin.wb_login")
 HOST = "https://www.workbuddy.cn"
 #: OneID（腾讯统一账号）域，短信接口在这里。
 OAUTH2 = "https://oauth2.account.tencent.com"
-
-#: OneID 在 codebuddy 应用上的 client_id（第 4 步返回的 authorize 里带的）。
-ONEID_CLIENT_ID = "ztPxdKSUDy6sAUE7azhv5g0v"
 
 #: 浏览器 UA。登录链路全程走 Web 形态，不能用桌面端 UA。
 WEB_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -334,9 +330,6 @@ class PhoneLoginSession:
         h.update(extra or {})
         return h
 
-    def _get(self, url: str, **kw) -> httpx.Response:
-        return self.client.get(url, **kw)
-
     def _follow(self, url: str, referer: str, max_hops: int = MAX_HOPS) -> httpx.Response:
         """跟随重定向链，只在本域白名单内跳。
 
@@ -399,27 +392,6 @@ class _UpstreamGate:
 GATE = _UpstreamGate(MAX_CONCURRENT_UPSTREAM)
 
 
-def upstream_slot(what: str = ""):
-    """上下文管理器：占用一个上游名额；满了就抛「系统繁忙」。
-
-    用 BoundedSemaphore 而不是计数器 + 锁：前者天然处理异常路径，
-    `with` 退出时一定会归还名额。
-    """
-    class _Ctx:
-        def __enter__(self_inner):
-            if not GATE.acquire():
-                raise WbLoginError(
-                    "当前登录人数较多，请稍后重试",
-                    step="busy", reason="busy")
-            return self_inner
-
-        def __exit__(self_inner, *exc):
-            GATE.release()
-            return False
-
-    return _Ctx()
-
-
 def _gc_locked():
     """回收过期/已消费的会话（调用方须持锁）。
 
@@ -437,12 +409,6 @@ def _gc_locked():
         elif sess.consumed and (now - sess.consumed_at) > _CONSUMED_GRACE_S:
             _sessions.pop(sid, None)
             sess.close()
-
-
-def session_count() -> int:
-    """当前活跃会话数（给健康检查/排障用）。"""
-    with _lock:
-        return len(_sessions)
 
 
 # --- 定时回收 ---------------------------------------------------------------
@@ -479,12 +445,6 @@ def start_gc_thread() -> None:
     _gc_thread.start()
     _logger.info("wb_login: 会话回收线程已启动（每 %.0fs 一次，TTL=%.0fs，上限=%d）",
                  GC_INTERVAL_S, SESSION_TTL, MAX_SESSIONS)
-
-
-def stop_gc_thread() -> None:
-    """停止回收线程（测试/优雅退出用）。"""
-    _gc_stop.set()
-
 
 
 def get_session(sid: str) -> PhoneLoginSession:
@@ -1265,8 +1225,3 @@ def start_official_login() -> PhoneLoginSession:
 
     _register_session(sess)
     return sess
-
-
-def gen_session_id() -> str:
-    """暴露给路由层生成会话 id（也便于测试注入）。"""
-    return secrets.token_urlsafe(16)

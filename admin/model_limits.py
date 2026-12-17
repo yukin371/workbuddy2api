@@ -8,7 +8,6 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 CN_TIME = timezone(timedelta(hours=8))
-DAILY_CODES = frozenset({"6004", "6008"})
 QUEUE_CODES = frozenset({"6020", "6021", "6022"})
 
 

@@ -16,7 +16,6 @@ import logging
 import os
 import sys
 import threading
-import webbrowser
 import winreg
 from pathlib import Path
 
@@ -168,6 +167,11 @@ class TrayController:
                     pystray.MenuItem("开机自启", self._on_autostart, checked=lambda _: autostart_enabled()),
                     pystray.MenuItem("自动更新", self._on_auto_update,
                                      checked=lambda _: bool(self.api.auto_update_enabled())),
+                    pystray.MenuItem("测试版更新", self._on_beta_channel,
+                                     checked=lambda _: self.api.update_channel() == "beta"),
+                    pystray.MenuItem("便携数据备份", self._on_portable_sync,
+                                     checked=lambda _: bool(self.api.portable_sync_enabled()),
+                                     enabled=lambda _: bool(self.api.portable_sync_available())),
                     pystray.Menu.SEPARATOR,
                     pystray.MenuItem("退出", self._on_quit),
                 ),
@@ -222,6 +226,21 @@ class TrayController:
             self.api.set_auto_update(not bool(self.api.auto_update_enabled()))
         except Exception:
             logger.warning("切换自动更新失败", exc_info=True)
+
+    def _on_beta_channel(self, *_):
+        try:
+            channel = "stable" if self.api.update_channel() == "beta" else "beta"
+            self.api.set_update_channel(channel)
+        except Exception:
+            logger.warning("切换更新渠道失败", exc_info=True)
+
+    def _on_portable_sync(self, *_):
+        try:
+            result = self.api.set_portable_sync(not bool(self.api.portable_sync_enabled()))
+            if result.get("error"):
+                self.api.tray.notify(result["error"])
+        except Exception:
+            logger.warning("切换便携数据备份失败", exc_info=True)
 
     def _on_quit(self, *_):
         # Return False from pywebview's closing handler and stop the loop, so the

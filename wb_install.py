@@ -223,16 +223,6 @@ def _resolve_install_root(d: Path | None) -> Path | None:
         return None
 
 
-def _looks_like_install(d: Path) -> bool:
-    """目录是否是 WorkBuddy 安装目录（含版本化布局的安装基目录）。
-
-    只认 `resources/app.asar` 这一个特征：它是 Electron 打包的必然产物，
-    比「目录名像 WorkBuddy」可靠得多（用户可以把目录改名成任意名字）。
-    新版客户端的 asar 位于 ``versions/<版本>/resources/app.asar``。
-    """
-    return _resolve_install_root(d) is not None
-
-
 def expand_path(raw) -> Path:
     """展开用户给的路径字符串：引号、`~`、`$VAR`、`%VAR%`。
 
