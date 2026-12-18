@@ -45,8 +45,9 @@
 一次成功构建产出：
 
 ```text
-dist/WorkBuddy2API-1.0.4-windows-x64.exe
-dist/WorkBuddy2API-1.0.4-windows-x64.exe.sha256
+dist/WorkBuddy2API-1.0.4-windows-x64.zip
+dist/WorkBuddy2API-1.0.4-windows-x64.zip.sha256
+dist/WorkBuddy2API-1.0.4-windows-x64/        # 解压后的 onedir 目录（主 EXE + _internal）
 dist/android/WorkBuddy2API-1.0.4-android-arm64.apk
 dist/android/WorkBuddy2API-1.0.4-android-arm64.apk.sha256
 dist/build-1.0.4.json
@@ -60,7 +61,7 @@ Android 覆盖升级必须使用同一个签名。请安全备份 `build/android
 
 在 [本项目 Releases](https://github.com/yukin371/workbuddy2api/releases) 创建正式版本，Tag 用 `1.0.4` 或 `v1.0.4`，上传上述 **两个安装包和两个 `.sha256` 文件**，保留生成的文件名。不要发布成 Draft/Prerelease，否则稳定版更新检查会忽略它。GitHub 提供有效 SHA256 digest 时也支持直接校验，但建议同时上传校验文件。
 
-桌面只匹配 `windows-x64.exe`，安卓只匹配 `android-arm64.apk`；缺少本平台包的版本仍可查看公告，但不会提示可升级。各平台独立缓存，按版本号选取最高的可用正式版本。每次启动自动检查，点击左下角版本号可再次检查和查看历史公告；更新由用户决定。安卓下载 APK 后按系统安装流程覆盖升级。
+桌面只匹配 `windows-x64.zip`（zip 内为 `WorkBuddy2API-<版本>-windows-x64/` 目录），安卓只匹配 `android-arm64.apk`；缺少本平台包的版本仍可查看公告，但不会提示可升级。各平台独立缓存，按版本号选取最高的可用正式版本。每次启动自动检查，点击左下角版本号可再次检查和查看历史公告；更新由用户决定。Windows 应用内下载后解压、预热并原地重启切换；安卓下载 APK 后按系统安装流程覆盖升级。
 
 公告直接写 Markdown，支持标题、粗体、列表、任务列表、链接、表格、引用和代码块。旧公告把全文包在 `markdown`/`md` 代码块里时也会正确解析；正文里的正常代码块保留。解析器随包内置，无需 CDN，过滤可执行 HTML 和危险链接。
 
@@ -82,8 +83,8 @@ Windows 下载 EXE；安卓下载 APK，覆盖安装保留账号和配置。
 
 ```powershell
 .\build.bat --dry-run
-Get-FileHash dist\WorkBuddy2API-1.0.4-windows-x64.exe -Algorithm SHA256
-Get-Content dist\WorkBuddy2API-1.0.4-windows-x64.exe.sha256
+Get-FileHash dist\WorkBuddy2API-1.0.4-windows-x64.zip -Algorithm SHA256
+Get-Content dist\WorkBuddy2API-1.0.4-windows-x64.zip.sha256
 Get-FileHash dist\android\WorkBuddy2API-1.0.4-android-arm64.apk -Algorithm SHA256
 Get-Content dist\android\WorkBuddy2API-1.0.4-android-arm64.apk.sha256
 ```

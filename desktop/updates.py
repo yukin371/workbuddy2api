@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import shutil
+import subprocess
 import threading
+import time
+import zipfile
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from packaging.version import InvalidVersion, Version
 
@@ -107,7 +112,7 @@ class UpdateService:
         self.platform = platform or ("android" if METADATA["asset"].endswith(".apk") else "windows")
         if self.platform not in ("windows", "android"):
             raise ValueError("Unsupported update platform")
-        suffix = "android-arm64.apk" if self.platform == "android" else "windows-x64.exe"
+        suffix = "android-arm64.apk" if self.platform == "android" else "windows-x64.zip"
         self.asset_pattern = "WorkBuddy2API-{version}-" + suffix
         self.cache = base / f"releases-cache-{self.platform}.json"
         self.lock = threading.Lock()
@@ -268,18 +273,102 @@ class UpdateService:
             raise ValueError("更新包 SHA256 无效")
         directory = self.base / "updates"
         directory.mkdir(exist_ok=True)
-        target = directory / f"{int(release_id)}.exe"
+        target = directory / f"{int(release_id)}.zip"
         partial = target.with_suffix(".part")
         try:
             actual = download(release_url(asset["browser_download_url"]), partial, progress)
             if actual.lower() != expected.lower():
                 raise ValueError("更新文件校验失败，已保留当前版本")
-            with partial.open("rb") as file:
-                if file.read(2) != b"MZ":
-                    raise ValueError("更新文件不是 Windows EXE")
+            if not zipfile.is_zipfile(partial):
+                raise ValueError("更新文件不是有效的 zip 安装包")
             partial.replace(target)
             target.with_suffix(".sha256").write_text(
                 f"{expected.lower()}  {asset['name']}\n", encoding="utf-8")
             return target
         finally:
             partial.unlink(missing_ok=True)
+
+    def installed_folder(self, release_id: int) -> str:
+        """Top-level directory name the release zip contains (the installed folder name)."""
+        name = self.installed_name(release_id)
+        return name[:-4] if name.endswith(".zip") else ""
+
+    def extract(self, zip_path: Path, install_root: Path, folder: str | None = None,
+                progress=None) -> Path:
+        """Unpack a verified release zip into its own folder and return the EXE path."""
+        return extract_bundle(Path(zip_path), Path(install_root), folder=folder, progress=progress)
+
+
+_FOLDER_RE = re.compile(r"^WorkBuddy2API-[0-9A-Za-z.\-]+-windows-x64$")
+
+
+def is_install_folder(name: str) -> bool:
+    return bool(_FOLDER_RE.match(str(name or "")))
+
+
+def warmup_install(exe: Path, fast: float = 6.0, attempts: int = 3) -> None:
+    """Run the freshly unpacked EXE until a launch is fast, while the old version still serves.
+
+    A newly extracted folder is scanned by security software on its first launches
+    (12-14s on Windows), so one warm run is not enough. Repeating until a run finishes
+    quickly pulls the scanning into the download phase and leaves the restart handoff
+    with a warm start.
+    """
+    exe = Path(exe)
+    if not exe.is_file():
+        return
+    for _ in range(max(1, attempts)):
+        started = time.perf_counter()
+        try:
+            result = subprocess.run(
+                [str(exe), "--warmup"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=120, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception:
+            return
+        if result.returncode == 0 and time.perf_counter() - started < fast:
+            return
+
+
+def extract_bundle(zip_path: Path, install_root: Path, folder: str | None = None,
+                   progress=None) -> Path:
+    """Extract into ``install_root/<folder>``; every member must stay inside that folder."""
+    folder = str(folder or zip_path.stem)
+    if not is_install_folder(folder):
+        raise ValueError("更新包命名无效")
+    install_root.mkdir(parents=True, exist_ok=True)
+    temp = install_root / (folder + ".extracting")
+    shutil.rmtree(temp, ignore_errors=True)
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            files = [info for info in archive.infolist() if not info.is_dir()]
+            total = sum(info.file_size for info in files) or 1
+            done = 0
+            for info in files:
+                name = info.filename.replace("\\", "/")
+                parts = PurePosixPath(name).parts
+                if not parts or parts[0] != folder or any(p in ("..", "") for p in parts) or ":" in name:
+                    raise ValueError("更新包目录结构无效")
+                if len(parts) == 1:
+                    continue
+                destination = temp.joinpath(*parts[1:])
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(info) as source, destination.open("wb") as output:
+                    while True:
+                        chunk = source.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        output.write(chunk)
+                        done += len(chunk)
+                        if progress:
+                            progress(min(done, total), total)
+        executable = temp / f"{folder}.exe"
+        if not executable.is_file() or not (temp / "_internal").is_dir():
+            raise ValueError("更新包内容不完整")
+        final = install_root / folder
+        if final.exists():
+            shutil.rmtree(final)
+        temp.replace(final)
+        return final / executable.name
+    except Exception:
+        shutil.rmtree(temp, ignore_errors=True)
+        raise

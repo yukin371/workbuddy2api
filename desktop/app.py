@@ -23,7 +23,7 @@ from desktop.portable_sync import PortableSyncMixin, open_portable_mirror
 from desktop.runtime import configure_node, ensure_node, ensure_webview2
 from desktop.splash import SPLASH
 from desktop.tray import TrayController
-from desktop.updates import CHANNELS, UpdateService, is_beta_version, normalize_channel
+from desktop.updates import CHANNELS, UpdateService, is_beta_version, is_install_folder, normalize_channel, warmup_install
 from desktop.update_scheduler import start_periodic_updates
 
 
@@ -327,9 +327,20 @@ class DesktopAPI(PortableSyncMixin):
 
     def _download_worker(self, release_id):
         try:
-            self.update_file = self.updates.stage(release_id, lambda n, total: self.update_state.update(
+            archive = self.updates.stage(release_id, lambda n, total: self.update_state.update(
                 message=f"下载更新：{n / 1048576:.1f} / {total / 1048576:.1f} MB"), channel=self.update_channel())
-            self.update_name = self.updates.installed_name(release_id)
+            self.update_state.update(message="正在解压更新…")
+            root = Path(sys.executable).resolve().parent
+            if is_install_folder(root.name):
+                root = root.parent
+            extracted = self.updates.extract(
+                archive, root, folder=self.updates.installed_folder(release_id),
+                progress=lambda n, total: self.update_state.update(
+                    message=f"正在解压更新：{n / 1048576:.1f} / {total / 1048576:.1f} MB"))
+            self.update_file = extracted
+            self.update_name = extracted.name
+            self.update_state.update(message="正在预热新版本…")
+            warmup_install(extracted)
             self.update_state.update(busy=False, ready=True, message="校验通过，点击重启安装")
         except Exception as exc:
             self.update_state.update(busy=False, ready=False, message=str(exc))
@@ -341,13 +352,13 @@ class DesktopAPI(PortableSyncMixin):
         if not self.update_file or not self.update_state["ready"]:
             return {"error": "请先完成下载和校验"}
         old = Path(sys.executable).resolve()
-        name = self.update_name if self.update_name and Path(self.update_name).name == self.update_name else old.name
-        target = old.with_name(name)
-        sha_source = self.update_file.with_suffix(".sha256")
+        source = Path(self.update_file).resolve()
+        root = old.parent.parent if is_install_folder(old.parent.name) else old.parent
+        if not source.is_file() or source.parent.parent != root:
+            return {"error": "更新包已失效，请重新下载"}
         try:
-            updater.spawn_apply(self.base, self.update_file, target,
-                                old=old if target != old else None,
-                                sha_source=sha_source if sha_source.is_file() else None)
+            updater.spawn_apply(self.base, source, source,
+                                old=old if source != old else None)
         except Exception as exc:
             return {"error": f"无法安装更新：{exc}"}
         self.update_state.update(busy=True, message="正在重启并应用更新…")
@@ -425,11 +436,10 @@ class DesktopAPI(PortableSyncMixin):
                                      time.monotonic() - self.launch_clock)
                     except Exception:
                         logging.exception("Failed to load console URL")
-                    if os.getenv("WB_DESKTOP_SMOKE"):
-                        threading.Thread(target=self._smoke_test, daemon=True).start()
+                    self._maybe_smoke()
                     return
                 except OSError:
-                    self.closing.wait(.15)
+                    self.closing.wait(.05)
             if not self.closing.is_set():
                 raise RuntimeError("本地服务启动超时，可以点击重试")
         except Exception as exc:
@@ -625,6 +635,12 @@ class DesktopAPI(PortableSyncMixin):
             atomic_json(Path(os.environ["WB_DESKTOP_SMOKE"]), result)
             self.window.destroy()
 
+    def _maybe_smoke(self):
+        if not os.getenv("WB_DESKTOP_SMOKE") or getattr(self, "_smoke_started", False):
+            return
+        self._smoke_started = True
+        threading.Thread(target=self._smoke_test, daemon=True).start()
+
     def running(self) -> bool:
         """True while the in-process backend is ready to serve the console."""
         backend = self._backend
@@ -730,7 +746,11 @@ def run(tray_mode: bool = False, background: bool = False):
 
         if not tray_mode:
             # Original path: window owns everything, closing it exits the app.
+            # 后端线程先跑起来，让模块导入与 WebView/pywebview 初始化并行。
+            api.start()
+            logging.info("启动阶段：开始加载界面组件（%.2fs）", time.monotonic() - api.launch_clock)
             import webview
+            logging.info("启动阶段：界面组件已加载（%.2fs）", time.monotonic() - api.launch_clock)
             webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
             webview.settings["ALLOW_DOWNLOADS"] = True
             window = webview.create_window(f"WorkBuddy2API · v{VERSION}", html=SPLASH, js_api=Bridge(api),
@@ -738,7 +758,20 @@ def run(tray_mode: bool = False, background: bool = False):
                                           background_color="#f5f6f8", text_select=True, frameless=True, easy_drag=False)
             api.window = window
             window.events.closed += api.stop
-            webview.start(lambda: (api.retry_runtime(), api.retry_start()), gui="edgechromium",
+            logging.info("启动阶段：窗口对象已创建（%.2fs）", time.monotonic() - api.launch_clock)
+
+            def boot():
+                api.retry_runtime()
+                if api.running() and not api.closing.is_set():
+                    try:
+                        window.load_url(f"http://127.0.0.1:{api.port}/admin?desktop=1")
+                    except Exception:
+                        logging.exception("Failed to load console URL")
+                    api._maybe_smoke()
+                else:
+                    api.retry_start()
+
+            webview.start(boot, gui="edgechromium",
                           private_mode=False, storage_path=str(base / "webview"),
                           icon=str(ROOT / "desktop/assets/app.ico"))
             return

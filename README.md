@@ -1,8 +1,8 @@
 # workbuddy2api
 
-把 WorkBuddy / CodeBuddy 登录态接入 OpenAI、Responses 和 Anthropic 兼容 API，提供多账号池、API Key 和自动化管理界面。
+把 WorkBuddy / CodeBuddy 登录态接入 OpenAI、Responses 和 Anthropic 兼容 API，在本机聚合多账号池，提供 API Key 和自动化管理界面。
 
-项目包含两部分：**API 反代网关**负责协议转换、账号轮换和用量记账；**多账号管理与自动化平台**负责手机号登录、凭证导入、积分到期管理、签到、成长任务和宠物旅行。可在服务器部署，也可使用 Windows EXE 或 Android APK 独立运行。
+项目目标是在**本机运行聚合**：Windows 桌面客户端（或 Android 手机端）内置后端、SQLite 与 WebView 工作台，账号登录、协议转换、共享账号池、用量记账和定时任务都在本地完成，可本机使用，也可在同一局域网内给其他设备接入。**不以云端服务器或公网中转站部署为目标**；源码运行仅用于本地开发调试。Windows 客户端由自身下载更新包并重启切换，断流只发生在重启交接的一小段窗口内。
 
 ## 项目运行截图
 
@@ -39,8 +39,8 @@
 - [项目架构与运行模式](#项目架构与运行模式)
 - [项目结构](#项目结构)
 - [Windows 与 Android](#windows-与-android)
-- [Linux Docker 部署](#linux-docker-部署)
-- [源码运行](#源码运行)
+- [本机运行与数据位置](#本机运行与数据位置)
+- [源码运行（本地开发调试）](#源码运行本地开发调试)
 - [账号管理与日常使用](#账号管理与日常使用)
 - [模型配置与模型分组](#模型配置与模型分组)
 - [自动化与定时任务](#自动化与定时任务)
@@ -56,13 +56,13 @@
 ## 项目架构与运行模式
 
 ```text
-OpenAI / Responses / Anthropic 兼容客户端
+OpenAI / Responses / Anthropic 兼容客户端（本机或同一局域网）
                     │ API Key
                     ▼
-     admin/server.py（默认 8790 单端口）
+     本地客户端内置后端（Windows EXE / Android APK，默认 127.0.0.1:8790）
        ├── /admin、/join      管理界面 / 手机号授权入库
        ├── /api/*            账号、Key、模型、统计与自动化
-       └── /v1/*             共享账号池网关
+       └── /v1/*             本机账号池聚合网关
                     │
           Key 配额与分组 → 选号 / 租约 / 冷却 → 协议适配
                     │
@@ -70,17 +70,17 @@ OpenAI / Responses / Anthropic 兼容客户端
               WorkBuddy 上游 API
 
 可选：converter.py（独立 8787，或挂载至 8790/gw）
-      使用本机 .info 登录态，独立鉴权，不经过共享账号池配额
+      使用本机 .info 登录态，独立鉴权，不经过账号池配额
 ```
 
 | 运行模式 | 入口 | 账号来源与用途 |
 | --- | --- | --- |
-| 服务器 / Docker | `main.py` 或 `admin.server:app` | 数据库账号池，面向共享调用、后台管理与自动化 |
-| Windows EXE | `desktop_entry.py` → `desktop/` | 内置后端、SQLite 与 WebView2 工作台，本机与局域网接入 |
+| Windows 客户端（主目标） | `desktop_entry.py` → `desktop/` | 内置后端、SQLite 与 WebView2 工作台，本机与局域网接入，自动更新 |
 | Android APK | `android/` | 手机内独立 Python 后端、SQLite、WebView 和前台服务 |
+| 源码本地运行 | `main.py` | 本机开发调试，单进程 SQLite 聚合，不作为云端部署方案 |
 | 独立 converter | `converter.py` | 读取本机官方客户端登录文件，适合单账号协议转换 |
 
-共享网关的 Chat、Responses 和 Anthropic 三个入口共用 API Key、账号池和记账规则。`/gw` 仅在配置 `CONVERTER_API_KEY` 后挂载，使用独立密钥和本机凭证；普通多账号接入直接使用 `/v1/*`。
+本地账号池网关的 Chat、Responses 和 Anthropic 三个入口共用 API Key、账号池和记账规则。`/gw` 仅在配置 `CONVERTER_API_KEY` 后挂载，使用独立密钥和本机凭证；普通多账号接入直接使用 `/v1/*`。
 
 除 `/v1/*` 协议转换入口外，网关还提供 **WorkBuddy 原生协议聚合入口**（`ADMIN_WD_NATIVE=1`，默认开启），让 WorkBuddy 客户端/原生工具直接复用同一账号池：
 
@@ -97,7 +97,7 @@ OpenAI / Responses / Anthropic 兼容客户端
 workbuddy2api/
 ├── README.md                    # 功能、结构、部署与使用说明
 ├── BUILD.md                     # EXE / APK 构建与发布指南
-├── main.py                      # 单端口启动、进程与端口管理、日志转发
+├── main.py                      # 本机源码启动入口：单端口、进程与端口管理、日志转发
 ├── converter.py                 # 独立单账号兼容网关
 ├── anthropic_adapter.py         # Anthropic Messages ↔ Chat 协议转换
 ├── responses_adapter.py         # OpenAI Responses ↔ Chat 协议转换
@@ -108,11 +108,9 @@ workbuddy2api/
 ├── wb_envcheck.py               # Python、依赖、Node、客户端及数据库环境自检
 ├── wb_asar.py                   # ASAR 读取、检索与抽取工具
 ├── turing_helper.js             # 本机客户端设备 SDK 调用入口
-├── .env.example                 # 环境配置模板，不含真实部署凭证
+├── .env.example                 # 本地环境配置模板，不含真实凭证
 ├── requirements.txt             # 后端运行依赖
 ├── requirements-desktop*.txt    # Windows 构建依赖及锁定清单
-├── Dockerfile
-├── docker-compose.yml           # 默认 admin；converter 为可选 profile
 ├── build.bat / build.py          # 统一版本的一键 EXE + APK 构建
 ├── desktop_entry.py             # Windows 打包入口
 ├── admin/
@@ -159,7 +157,7 @@ workbuddy2api/
 │   └── README.md
 ├── scripts/                     # 用户可用脚本，保留在仓库
 │   ├── build_desktop.py / build_android.py
-│   ├── daemon.ps1 / watchdog.sh # Windows / Linux 服务守护
+│   ├── daemon.ps1               # Windows 本地服务守护
 │   ├── export_credential_key.py # 生成私有的官方凭证加密配置
 │   ├── asar_grep.py / asar_slice.py
 │   └── README.md
@@ -178,71 +176,44 @@ workbuddy2api/
 
 | 平台 | 使用方式 | 详细说明 |
 | --- | --- | --- |
-| Windows x64 | 下载 EXE 后直接运行，内置 Python 与项目依赖 | [桌面版说明](desktop/README.md) |
+| Windows x64 | 下载 zip 更新包，解压后运行文件夹内 `WorkBuddy2API-<版本>-windows-x64.exe`，内置 Python 与项目依赖 | [桌面版说明](desktop/README.md) |
 | Android ARM64 | 安装 APK，在手机上独立运行后端和 SQLite | [安卓版说明](android/README.md) |
 
 本地应用无需输入后台账号密码。服务监听 `0.0.0.0`，同机使用 `127.0.0.1`，其他设备使用局域网地址；在 **API Keys → 连接地址** 选择检测到的 IP，即可复制相应 API 地址。端口冲突时客户端会选择可用端口并保存。远程浏览器访问管理页仍需要后台登录，调用 API 仍需要 Key。
 
-发现新版本时弹出更新公告，可选择“稍后再说”或“暂不更新此版本”。右上角更新入口和左下角版本号随时可以重新打开公告、下载最新版。Windows 校验下载文件后由用户确认重启安装；Android 下载 APK 后通过系统安装器覆盖安装，同签名升级保留数据。
+发现新版本时弹出更新公告，可选择“稍后再说”或“暂不更新此版本”。右上角更新入口和左下角版本号随时可以重新打开公告、下载最新版。Windows 在下载阶段完成校验与解压，并把新版本目录预先预热，用户确认后原地重启切换到新版本，旧版本目录自动清理；失败会回滚重启旧版本。Android 下载 APK 后通过系统安装器覆盖安装，同签名升级保留数据。
 
 Android 后台稳定运行需要允许通知、后台运行及取消电池优化。设置页可检查服务、授权、电池和后台限制状态；系统强行停止应用后仍需重新打开。
 
 新版 Windows 官方客户端导出的加密原始 `.info` 无法直接在未配置解密密钥的安卓端解密。迁移时请在电脑账号管理页选择导出“系统明文备份”，或在手机使用手机号登录和 `/join` 授权。明文备份包含账号凭证，请妥善保管。
 
-## Linux Docker 部署
+## 本机运行与数据位置
 
-安装 Docker Engine 和 Compose 插件后执行：
+本机聚合是唯一目标运行形态：一个进程内同时提供管理台、管理 API、账号池网关与定时任务，数据放在本机 SQLite，限流使用进程内存，不依赖 MySQL、Redis 或容器环境。保持单进程，使账号租约、短信出口限流与调度任务共享状态。
 
-```bash
-git clone https://github.com/yukin371/workbuddy2api.git
-cd workbuddy2api
-umask 077
-printf 'ADMIN_USERNAME=admin\nADMIN_PASSWORD=%s\nADMIN_JWT_SECRET=%s\n' "$(openssl rand -hex 16)" "$(openssl rand -hex 32)" > .env.docker
-cat .env.docker  # 查看并保存自动生成的后台密码
-docker compose --env-file .env.docker up -d --build
-docker compose --env-file .env.docker ps
-docker compose --env-file .env.docker logs --tail=100 admin
-```
+| 运行形态 | 数据目录 |
+| --- | --- |
+| Windows 客户端 | `%LOCALAPPDATA%\WorkBuddy2API\`（`workbuddy.db`、`logs/`、`updates/`） |
+| Android 客户端 | 应用私有数据目录 |
+| 源码本地运行 | 项目目录 `.env` 与 `ADMIN_DATABASE_URL` 指向的 `.db` 文件 |
 
-访问 `http://服务器IP:8790/admin`，使用 `.env.docker` 的用户名和密码登录。放行 TCP 8790；公网部署建议配置 HTTPS 反向代理。
+管理台「设置 → 更新与备份」可以检查所选渠道（稳定版 / 测试版）的 GitHub 版本，并下载或导入经过完整性校验的 SQLite 备份。版本检测仅在应用启动、开启自动更新后的每 5 小时定时检查，以及手动点击「检查更新」时执行；进入设置页只读取上次结果。
 
-默认只运行 **一个 admin 容器**，包含 Web UI、多账号网关与定时任务。SQLite 保存在 `admin_data` 命名卷，限流使用进程内存，无需另装 MySQL 或 Redis。保持单 worker，使账号租约、短信出口限流与调度任务共享状态。
-
-Compose 中的 `converter` 是可选的单账号转换器，已放入 `standalone` profile，admin 不依赖它。只有需要独立读取宿主机 `credentials/` 凭证目录时，才配置 `CODEBUDDY2OPENAI_KEY`，并执行：
-
-```bash
-docker compose --env-file .env.docker --profile standalone up -d --build
-```
-
-升级执行 `git pull`，再执行 `up -d --build`。`docker compose down` 保留数据，**不要添加 `-v`**。旧版 MySQL 数据不会自动迁入 SQLite；迁移前先备份。沿用 MySQL 时用 Compose override 覆盖 `ADMIN_DATABASE_URL`，地址须从容器内可达。
-
-管理台「设置 → 更新与备份」可以检查所选渠道（稳定版 / 测试版）的 GitHub 版本、查看 Docker/Linux 升级命令，并下载或导入经过完整性校验的 SQLite 备份。版本检测仅在应用启动、开启自动更新后的每 5 小时定时检查，以及手动点击「检查更新」时执行；进入设置页只读取上次结果。MySQL 部署会提供备份命令说明，需先用数据库工具完成备份，页面导入仅支持 SQLite。当前采用版本检查和手动执行升级，不会从 Web 服务控制宿主机或 Docker。
-
-也可以通过命令行备份 SQLite：
-
-```bash
-docker compose --env-file .env.docker stop admin
-docker compose --env-file .env.docker cp admin:/data/workbuddy.db ./workbuddy-backup.db
-docker compose --env-file .env.docker start admin
-```
-
-恢复 SQLite 备份：在管理台「设置 → 更新与备份」点击「导入备份」选择 `.db` 文件即可在线恢复；导入前会自动把当前数据库另存为数据目录下的 `workbuddy-pre-restore-<时间>.db`，导入后自动补齐缺失的表和列。也可以停止服务后手动覆盖实际数据库（Docker 为容器内 `/data/workbuddy.db`，桌面版为 `%LOCALAPPDATA%\WorkBuddy2API\workbuddy.db`，源码部署为 `ADMIN_DATABASE_URL` 指向的 `.db` 文件），删除同目录遗留的 `workbuddy.db-wal` / `workbuddy.db-shm`，再启动服务。MySQL 使用 `mysql -h <主机> -u <用户> -p <库名> < workbuddy-backup.sql` 导入。
-
-容器内检测到的 IP 可能属于 Docker 网桥。远程接入优先使用浏览器当前访问的服务器地址及映射端口；需要局域网访问时填写宿主机 IP。
+恢复 SQLite 备份：在管理台「设置 → 更新与备份」点击「导入备份」选择 `.db` 文件即可在线恢复；导入前会自动把当前数据库另存为数据目录下的 `workbuddy-pre-restore-<时间>.db`，导入后自动补齐缺失的表和列。也可以停止服务后手动覆盖实际数据库文件，删除同目录遗留的 `workbuddy.db-wal` / `workbuddy.db-shm`，再启动服务。
 
 管理台「积分流水」分别展示上游确认的奖励和余额变化观察，支持账号、来源、类型、时间范围筛选及分页。签到、成长奖励和补偿都会记录来源；无法确认来源的余额变化标记为未知，不与奖励记录相加。升级前已保存的成长记录可分批导入，更早未保存的来源及奖励后余额无法恢复。
 
 账号池操作中的「账号并发上限」支持留空跟随全局、`0` 不限、正整数限制在途请求数。全局默认仍为 `ADMIN_POOL_MAX_IN_FLIGHT=3`；这是网关本地的并发保护，不代表上游提供的配额。维护中的账号始终暂停接入。
 
-## 源码运行
+## 源码运行（本地开发调试）
 
 ### 前置依赖
 
 | 依赖 | 何时需要 |
 | --- | --- |
-| Python 3.10+ | 从源码运行后端；Windows / Android 打包用户无需自行安装 |
-| SQLite 或 MySQL | 保存账号、Key、日志及调度；单机可用 SQLite，已有 MySQL 部署可继续使用 |
-| Redis | 可选，用于 Redis 限流后端；单进程也可使用内存限流 |
+| Python 3.10+ | 从源码本地调试后端；Windows / Android 打包用户无需自行安装 |
+| SQLite | 默认保存账号、Key、日志及调度，无需额外安装 |
+| MySQL / Redis | 仅兼容旧部署配置的可选项；本地聚合默认 SQLite + 内存限流，不依赖它们 |
 | Node.js | 调用本机官方客户端设备 SDK 时需要；Windows 版自动准备 |
 | 官方 WorkBuddy 客户端 | 扫描本机登录态、自动读取加密凭证能力或使用其设备 SDK 时需要；手机号入库本身不要求安装 |
 
@@ -263,7 +234,7 @@ python -m pip install -r requirements.txt
 cp .env.example .env
 ```
 
-编辑 `.env`，设置 `ADMIN_USERNAME`、`ADMIN_PASSWORD` 和随机的 `ADMIN_JWT_SECRET`。模板保留 MySQL/Redis 配置；单机 SQLite 可改为：
+编辑 `.env`，设置 `ADMIN_USERNAME`、`ADMIN_PASSWORD` 和随机的 `ADMIN_JWT_SECRET`，并指向本地 SQLite：
 
 ```dotenv
 ADMIN_DATABASE_URL=sqlite:///./workbuddy_admin.db
@@ -271,7 +242,7 @@ ADMIN_REDIS_URL=
 ADMIN_GATEWAY_LIMIT_BACKEND=memory
 ```
 
-启动时自动初始化所需表结构。升级前备份数据库与配置，已有 MySQL 数据不会因改用 SQLite 自动迁移。
+启动时自动初始化所需表结构。升级前备份数据库与配置。源码方式用于本机开发调试，不作为云端或多用户共享中转部署。
 
 ### 方式一：单端口一体化启动
 
@@ -280,7 +251,7 @@ python main.py
 python main.py --host 127.0.0.1 --port 8790
 ```
 
-默认监听 `0.0.0.0:8790`，管理页、管理 API 和共享网关共用该端口。`main.py` 将服务输出同时写入控制台与 `logs/`，关闭终端会停止前台服务。端口被本项目旧实例占用时会尝试接管；被其他程序占用时先检查占用者，确认后才使用 `--restart` 强制接管。
+默认监听 `0.0.0.0:8790`（本机使用 `127.0.0.1:8790`，需要局域网接入时保持监听 `0.0.0.0`），管理页、管理 API 和本地账号池网关共用该端口。`main.py` 将服务输出同时写入控制台与 `logs/`，关闭终端会停止前台服务。端口被本项目旧实例占用时会尝试接管；被其他程序占用时先检查占用者，确认后才使用 `--restart` 强制接管。
 
 ### 方式二：直接运行管理后台
 
@@ -290,7 +261,7 @@ python -m uvicorn admin.server:app --host 0.0.0.0 --port 8790
 
 同样包含账号池网关和调度任务。使用单 worker，避免账号租约、短信出口限制和后台调度被拆成多份状态。直接运行 uvicorn 时日志由当前终端或进程管理器收集。
 
-打开 `http://127.0.0.1:8790/admin`。Web 部署需要管理账号登录。添加账号后自动刷新余额与到期快照；手机号支持中国大陆 `+86`、中国香港 `+852`、中国澳门 `+853`。等待验证码时保留会话，遵守发送倒计时。
+打开 `http://127.0.0.1:8790/admin`。浏览器访问管理页需要管理账号登录。添加账号后自动刷新余额与到期快照；手机号支持中国大陆 `+86`、中国香港 `+852`、中国澳门 `+853`。等待验证码时保留会话，遵守发送倒计时。
 
 ### 方式三：独立单账号 converter
 
@@ -315,10 +286,9 @@ python converter.py --host 127.0.0.1 --port 8787 --api-key "<自设访问密钥>
 
 ### 服务守护与备份
 
-- Windows：`powershell -File scripts/daemon.ps1 -Detach` 启动守护，`-Status` 查看状态，`-Stop` 停止。脚本默认使用项目 `.venv`。
-- Linux：使用 systemd、现有进程管理器或 `scripts/watchdog.sh`；脚本支持通过环境变量指定项目、Python、运行用户和端口，配置方法见文件头。
-- Docker：使用 Compose 已配置的 `restart: unless-stopped`；容器数据备份方法见前面的 Docker 章节。
-- SQLite 源码部署：停止服务后备份 `.env` 与实际数据库文件，再启动；MySQL 使用对应数据库备份工具。不要把数据库备份提交到仓库。
+- 桌面客户端：托盘常驻即可，退出托盘会先停止内置后端；数据目录见 [本机运行与数据位置](#本机运行与数据位置)。
+- Windows 源码调试：`powershell -File scripts/daemon.ps1 -Detach` 启动守护，`-Status` 查看状态，`-Stop` 停止。脚本默认使用项目 `.venv`。
+- SQLite 源码调试：停止服务后备份 `.env` 与实际数据库文件，再启动。不要把数据库备份提交到仓库。
 
 ## 账号管理与日常使用
 
@@ -340,7 +310,7 @@ python converter.py --host 127.0.0.1 --port 8787 --api-key "<自设访问密钥>
 
 ### 导出与跨设备迁移
 
-界面默认导出官方新版加密凭证：单账号为 `.info`，批量为 `.jsonl`；批量文件用于系统恢复，写入官方客户端时使用单账号 `.info`。Windows 可读取已安装 WorkBuddy 的加密能力；Linux / Docker 需配置匹配的私有密钥文件，具体步骤见 [凭证配置脚本](scripts/README.md#凭证配置)。
+界面默认导出官方新版加密凭证：单账号为 `.info`，批量为 `.jsonl`；批量文件用于系统恢复，写入官方客户端时使用单账号 `.info`。Windows 可读取已安装 WorkBuddy 的加密能力；非 Windows 环境需配置匹配的私有密钥文件，具体步骤见 [凭证配置脚本](scripts/README.md#凭证配置)。
 
 “系统明文备份”用于未配置解密能力的设备迁移，包含可直接使用的账号令牌。加密导出不会延长令牌有效期，不同官方客户端版本的密钥也未必兼容。请将导出文件保存在私有位置。
 
@@ -419,7 +389,7 @@ OpenAI 使用 `Authorization: Bearer <API Key>`；Anthropic 可使用 `x-api-key
 
 模型检测会发送实际的短请求，展示响应头耗时、首字延迟、片段间隔抖动和当次健康状态，会消耗少量额度；结果代表检测时的账号与网络状况。
 
-### 共享网关端点
+### 本地账号池网关端点
 
 | 方法与路径 | 用途 |
 | --- | --- |
@@ -457,7 +427,7 @@ result = client.chat.completions.create(
 print(result.choices[0].message.content)
 ```
 
-SDK 示例需自行安装 `openai`。从其他设备访问时，用 API Keys 页面复制的局域网或服务器地址替换 `127.0.0.1`，保留实际端口。
+SDK 示例需自行安装 `openai`。从其他设备访问时，用 API Keys 页面复制的局域网地址替换 `127.0.0.1`，保留实际端口。
 
 ### Codex CLI（Responses）
 
@@ -481,7 +451,7 @@ export WORKBUDDY_API_KEY='<API_KEY>'
 codex --profile workbuddy
 ```
 
-PowerShell 使用 `$env:WORKBUDDY_API_KEY='<API_KEY>'` 设置环境变量。共享网关必须使用有效 Key，不能用任意占位字符串代替。
+PowerShell 使用 `$env:WORKBUDDY_API_KEY='<API_KEY>'` 设置环境变量。本地账号池网关必须使用有效 Key，不能用任意占位字符串代替。
 
 ### Claude Code / CC Switch（Anthropic）
 
@@ -535,7 +505,7 @@ CC Switch 中对应填写 Anthropic 服务地址、后台 API Key 和模型。�
 | `ADMIN_GATEWAY_RATE_PER_MINUTE` / `ADMIN_GATEWAY_MAX_CONCURRENT` | 每 Key 的分钟请求量与并发准入上限 |
 | `ADMIN_BACKEND` | 上游服务地址，默认 `https://copilot.tencent.com` |
 | `ADMIN_CLIENT_AUTH_DIR` | 扫描和切换本机账号时读取的凭证目录 |
-| `WORKBUDDY_CREDENTIAL_KEY_FILE` | 官方加密凭证能力的私有配置路径，Linux / Docker 按需配置 |
+| `WORKBUDDY_CREDENTIAL_KEY_FILE` | 官方加密凭证能力的私有配置路径，非 Windows 环境按需配置 |
 | `ADMIN_ACCOUNT_SELECT` | `expiring`（默认）/ `oldest` / `remain` / `lru` / `weighted` / `balanced`（在途 + 活跃会话均衡） |
 | `ADMIN_WD_NATIVE` | 是否挂载 WorkBuddy 原生 `/v2` 聚合入口，默认 `1` |
 | `ADMIN_POOL_MAX_IN_FLIGHT` | 单账号最大在途请求数，默认 `3` |
@@ -574,7 +544,7 @@ CC Switch 中对应填写 Anthropic 服务地址、后台 API Key 和模型。�
 
 ## 日志与常见问题
 
-使用 `main.py` 时查看 `logs/`，Windows 版查看 `%LOCALAPPDATA%\WorkBuddy2API\logs/`，Docker 使用 `docker compose --env-file .env.docker logs --tail=100 admin`。用量日志可结合账号、模型、端点、耗时和错误码定位单次失败。
+使用 `main.py` 时查看 `logs/`，Windows 版查看 `%LOCALAPPDATA%\WorkBuddy2API\logs/`，Android 版在应用日志页查看。用量日志可结合账号、模型、端点、耗时和错误码定位单次失败。
 
 | 现象 | 检查方向 |
 | --- | --- |
@@ -598,7 +568,7 @@ CC Switch 中对应填写 Anthropic 服务地址、后台 API Key 和模型。�
 
 - 后端：Python、FastAPI、SQLAlchemy、httpx；数据库支持 SQLite / MySQL，限流支持内存 / Redis。
 - Web UI：HTML、JavaScript、Tailwind 样式及本地字体/图标资源，无需 Node 前端构建即可运行。
-- Windows：PyWebView / WebView2、托盘和 PyInstaller 单文件打包；Android：原生 Java 外壳、WebView、Chaquopy Python 运行时及前台服务。
+- Windows：PyWebView / WebView2、托盘和 PyInstaller onedir 目录打包（zip 更新包，应用内下载解压后原地重启切换）；Android：原生 Java 外壳、WebView、Chaquopy Python 运行时及前台服务。
 - 管理端使用 JWT；API Key 使用哈希校验，明文只在创建时展示。数据库中的账号凭证与备份仍属于敏感数据，需限制访问。
 - 上游未返回实际积分消耗时可能使用估算，不能把本地统计当作上游账单的精确替代；活动奖励、模型、倍率和限额也可能随上游变化。
 - 配额在请求结束时记账，并发在途请求可能造成短暂超额；单进程协调不等于跨 worker 的分布式账号租约。

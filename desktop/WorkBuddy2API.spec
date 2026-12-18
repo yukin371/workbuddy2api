@@ -37,6 +37,10 @@ _unused_pil = ('pil._avif', 'pil._webp', 'pil._imagingft', 'pil._imagingcms',
 a.binaries = [entry for entry in a.binaries
               if not entry[0].replace('\\', '.').lower().startswith(_unused_pil)]
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name=name, debug=False,
+# Onedir: the interpreter and bundle live next to the EXE so every launch does
+# not re-extract ~60 MB into %TEMP% (that extraction alone cost ~3 s per start,
+# and every update restart paid it again).
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=name, debug=False,
           bootloader_ignore_signals=False, strip=False, upx=False, console=False,
           icon=str(root / 'desktop/assets/app.ico'), version=str(root / 'build/version-resource.txt'))
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name=name)

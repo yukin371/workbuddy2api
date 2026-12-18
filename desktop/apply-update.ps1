@@ -6,6 +6,10 @@ $source = $env:WB_UPDATE_SOURCE
 $target = $env:WB_UPDATE_TARGET
 $oldPath = if ($env:WB_UPDATE_OLD) { $env:WB_UPDATE_OLD } else { $target }
 $sameFile = ($oldPath -eq $target)
+$inPlace = $false
+if ((Test-Path -LiteralPath $source -PathType Leaf) -and (Test-Path -LiteralPath $target -PathType Leaf)) {
+    try { $inPlace = ((Resolve-Path -LiteralPath $source).Path -ieq (Resolve-Path -LiteralPath $target).Path) } catch { $inPlace = $false }
+}
 $backup = "$oldPath.previous"
 $oldSha = "$oldPath.sha256"
 $oldShaBackup = "$oldSha.previous"
@@ -78,6 +82,21 @@ function Start-ClientDirect([string]$path, [string]$verifyFile) {
 
 function Start-Client([string]$path, [string]$verifyFile = '') {
     $workDir = Split-Path -Parent $path
+    if ($path -match '\.exe$') {
+        try {
+            $line = '"' + $path + '"'
+            $argLine = Get-ArgumentLine
+            if ($argLine) { $line += ' ' + $argLine }
+            if ($verifyFile) { $line += ' --update-verify "' + $verifyFile + '"' }
+            $direct = ([wmiclass]'Win32_Process').Create($line, $workDir, $null)
+            if ($direct -and $direct.ReturnValue -eq 0 -and $direct.ProcessId -gt 0) {
+                return [int]$direct.ProcessId
+            }
+            Write-Log "WMI 直启返回 $($direct.ReturnValue)，改用中转启动"
+        } catch {
+            Write-Log "WMI 直启不可用，改用中转启动：$($_.Exception.Message)"
+        }
+    }
     if (-not $workDir) { $workDir = $env:TEMP }
     $dir = if ($verify) { Split-Path -Parent $verify } else { $env:TEMP }
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
@@ -206,6 +225,20 @@ function Remove-WithRetry([string]$path) {
     return -not (Test-Path -LiteralPath $path)
 }
 
+function Test-InstallFolder([string]$path) {
+    if (-not $path) { return $false }
+    return ((Split-Path -Leaf $path) -match '^WorkBuddy2API-.+-windows-x64$')
+}
+
+function Remove-TreeWithRetry([string]$path) {
+    for ($attempt = 0; $attempt -lt 30; $attempt++) {
+        if (-not (Test-Path -LiteralPath $path)) { return $true }
+        try { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop; return $true }
+        catch { Start-Sleep -Milliseconds 250 }
+    }
+    return -not (Test-Path -LiteralPath $path)
+}
+
 function Wait-Child([int]$processId, [double]$seconds) {
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
@@ -219,7 +252,7 @@ function Wait-Child([int]$processId, [double]$seconds) {
             } catch { }
         }
         if ($processId -gt 0 -and -not (Test-ProcessAlive $processId)) { return $null }
-        Start-Sleep -Milliseconds 500
+        Start-Sleep -Milliseconds 100
     }
     return $null
 }
@@ -228,6 +261,7 @@ $hadOld = Test-Path -LiteralPath $oldPath
 $hadOldSha = $hadOld -and (Test-Path -LiteralPath $oldSha)
 $replaced = $false
 $newPid = 0
+$oldFolder = if ($hadOld) { Split-Path -Parent $oldPath } else { '' }
 
 try {
     $pidToWait = 0
@@ -236,19 +270,21 @@ try {
         $oldProc = Get-Process -Id $pidToWait -ErrorAction SilentlyContinue
         if ($oldProc -and -not $oldProc.WaitForExit(60000)) { throw '等待旧进程退出超时，已取消更新。' }
     }
-    if ($hadOld) {
-        if (-not (Copy-WithRetry $oldPath $backup)) { throw '无法备份当前版本，已取消更新。' }
-        if ($hadOldSha) { [void](Copy-WithRetry $oldSha $oldShaBackup) }
-    }
-    # Stage then move into place so a failed copy never destroys the installed EXE.
-    if (-not (Copy-WithRetry $source "$target.new")) { throw '无法写入新版本文件，已保留当前版本。' }
-    if (-not (Move-WithRetry "$target.new" $target)) {
-        [void](Remove-WithRetry "$target.new")
-        throw '无法替换 EXE，已保留当前版本。'
-    }
-    $replaced = $true
-    if ($shaSource -and ($shaSource -ne $targetSha) -and (Test-Path -LiteralPath $shaSource)) {
-        [void](Copy-WithRetry $shaSource $targetSha)
+    if (-not $inPlace) {
+        if ($hadOld) {
+            if (-not (Copy-WithRetry $oldPath $backup)) { throw '无法备份当前版本，已取消更新。' }
+            if ($hadOldSha) { [void](Copy-WithRetry $oldSha $oldShaBackup) }
+        }
+        # Stage then move into place so a failed copy never destroys the installed EXE.
+        if (-not (Copy-WithRetry $source "$target.new")) { throw '无法写入新版本文件，已保留当前版本。' }
+        if (-not (Move-WithRetry "$target.new" $target)) {
+            [void](Remove-WithRetry "$target.new")
+            throw '无法替换 EXE，已保留当前版本。'
+        }
+        $replaced = $true
+        if ($shaSource -and ($shaSource -ne $targetSha) -and (Test-Path -LiteralPath $shaSource)) {
+            [void](Copy-WithRetry $shaSource $targetSha)
+        }
     }
     if ($verify) { Remove-Item -LiteralPath $verify -Force -ErrorAction SilentlyContinue }
     $newPid = [int](Start-Client $target $verify)
@@ -256,8 +292,13 @@ try {
     $state = Wait-Child $newPid $waitSeconds
     if ($state -and $state.ok -eq $true) {
         if (-not $sameFile -and $hadOld) {
-            [void](Remove-WithRetry $oldPath)
-            if ($hadOldSha) { Remove-Item -LiteralPath $oldSha -Force -ErrorAction SilentlyContinue }
+            $newFolder = Split-Path -Parent $target
+            if ($inPlace -and (Test-InstallFolder $oldFolder) -and ($oldFolder -ne $newFolder)) {
+                if (-not (Remove-TreeWithRetry $oldFolder)) { Write-Log '旧版本目录清理失败（可稍后手动删除）' }
+            } else {
+                [void](Remove-WithRetry $oldPath)
+                if ($hadOldSha) { Remove-Item -LiteralPath $oldSha -Force -ErrorAction SilentlyContinue }
+            }
         }
         Write-Result 'applied' '' @{ version = [string]$state.version; port = $state.port; pid = $newPid; app_pid = [int]$state.pid }
         Write-Log "更新成功，已重启并校验就绪（v$($state.version)）"
@@ -270,17 +311,28 @@ try {
 } catch {
     $message = $_.Exception.Message
     Write-Log "更新失败：$message"
-    if ($replaced) {
+    if ($replaced -or $inPlace) {
         if ($newPid -gt 0) { Stop-Tree $newPid }
         Start-Sleep -Milliseconds 800
-        if (-not $sameFile) {
-            [void](Remove-WithRetry $target)
+        if ($inPlace) {
+            # onedir：旧目录从未改动，只清理刚解压的新版本目录
+            $newFolder = Split-Path -Parent $target
+            if ((Test-InstallFolder $newFolder) -and ($newFolder -ne $oldFolder)) {
+                if (-not (Remove-TreeWithRetry $newFolder)) { Write-Log '新版本目录清理失败' }
+            } else {
+                [void](Remove-WithRetry $target)
+            }
             [void](Remove-WithRetry $targetSha)
-        }
-        if ($hadOld) {
-            if (-not (Copy-WithRetry $backup $oldPath)) { Write-Log '旧版本文件恢复失败' }
-            if ($hadOldSha) { [void](Copy-WithRetry $oldShaBackup $oldSha) }
-            elseif ($shaSource) { [void](Remove-WithRetry $targetSha) }
+        } else {
+            if (-not $sameFile) {
+                [void](Remove-WithRetry $target)
+                [void](Remove-WithRetry $targetSha)
+            }
+            if ($hadOld) {
+                if (-not (Copy-WithRetry $backup $oldPath)) { Write-Log '旧版本文件恢复失败' }
+                if ($hadOldSha) { [void](Copy-WithRetry $oldShaBackup $oldSha) }
+                elseif ($shaSource) { [void](Remove-WithRetry $targetSha) }
+            }
         }
         $oldReady = $false
         $oldDetail = ''

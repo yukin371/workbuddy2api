@@ -1,4 +1,4 @@
-"""Reproducible Windows x64 onefile packaging; never includes .env, logs or account data."""
+"""Reproducible Windows x64 onedir (zipped) packaging; never includes .env, logs or account data."""
 from __future__ import annotations
 
 import hashlib
@@ -8,6 +8,7 @@ import os
 import platform
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,10 +54,24 @@ def main():
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
                     "--distpath", str(destination),
                     str(ROOT / "desktop/WorkBuddy2API.spec")], cwd=ROOT, env=env, check=True)
-    executable = destination / f"WorkBuddy2API-{version}-windows-x64.exe"
-    digest = hashlib.sha256(executable.read_bytes()).hexdigest()
-    executable.with_suffix(".exe.sha256").write_text(f"{digest}  {executable.name}\n", encoding="ascii")
-    print(f"Built {executable} ({executable.stat().st_size / 1048576:.1f} MB)")
+    folder_name = f"WorkBuddy2API-{version}-windows-x64"
+    folder = destination / folder_name
+    executable = folder / f"{folder_name}.exe"
+    if not executable.is_file() or not (folder / "_internal").is_dir():
+        raise SystemExit(f"onedir 构建产物不完整: {folder}")
+    for stale in (destination / f"{folder_name}.exe", destination / f"{folder_name}.exe.sha256"):
+        stale.unlink(missing_ok=True)
+    archive = destination / f"{folder_name}.zip"
+    archive.unlink(missing_ok=True)
+    # 先建目录条目再按稳定顺序写文件，解压端就能校验统一根目录。
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
+        bundle.write(folder, folder_name + "/")
+        for path in sorted(folder.rglob("*")):
+            if path.is_file():
+                bundle.write(path, folder_name + "/" + path.relative_to(folder).as_posix())
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archive.with_name(archive.name + ".sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    print(f"Built {archive} ({archive.stat().st_size / 1048576:.1f} MB, {folder_name}/)")
 
 
 if __name__ == "__main__":
