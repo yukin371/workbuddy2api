@@ -166,7 +166,7 @@ async function plSend(){
       plStartCountdown(Number(r.headers.get('Retry-After')) || 60);
       return;
     }
-    $("#plStep1").classList.add("hidden");
+    $("#plStep1").classList.add("hidden"); window.WBPhone?.closeSuggest?.();
     $("#plStep2").classList.remove("hidden");
     $("#plHint").textContent = "验证码已发送至 +" + country_code + ' ' + mobile + "，请查看短信";
     plStartCountdown(data.retry_after || 60);

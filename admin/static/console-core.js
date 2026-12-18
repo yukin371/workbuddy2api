@@ -211,7 +211,7 @@ function openModal(html, widthClass) {
   $("#modal").classList.remove("hidden");
   $("#modal").classList.add("flex");
 }
-function closeModal() { window.WBPhone?.closeRegion(); window.WBDateTimePicker?.close(); $("#modal").classList.add("hidden"); $("#modal").classList.remove("flex"); }
+function closeModal() { window.WBPhone?.closeRegion(); window.WBPhone?.closeSuggest?.(); window.WBDateTimePicker?.close(); $("#modal").classList.add("hidden"); $("#modal").classList.remove("flex"); }
 async function copyText(sel){
   const source = $(sel); if(!source) return;
   const text = source.value ?? source.textContent ?? '';

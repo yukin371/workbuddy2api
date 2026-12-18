@@ -14,3 +14,9 @@
 .wb-region-option[aria-selected=true]::after { content:''; margin-left:auto; width:6px; height:10px; border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor; transform:rotate(45deg); }
 .field .wb-region { margin-left:-8px; margin-right:10px; padding-right:8px; border-right:1px solid var(--line, #dfe3e8); flex-basis:83px; }
 .field .wb-region-trigger { border:0; min-height:40px; padding:8px; background:transparent; }
+.wb-phone-suggest { position:fixed; z-index:120; padding:4px; border:1px solid var(--border, #dfe3e8); border-radius:8px; background:var(--surface, #fff); box-shadow:0 6px 20px #0002; color:var(--fg, #18181b); font-size:13px; max-height:224px; overflow-y:auto; }
+.wb-phone-suggest[hidden] { display:none; }
+.wb-phone-option { display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%; padding:8px 10px; border:0; border-radius:4px; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.wb-phone-option:hover, .wb-phone-option.active { background:var(--surface-alt, #f3f5f7); }
+.wb-phone-option.active { outline:2px solid #16a66b; outline-offset:-2px; }
+.wb-phone-code { color:#6b7280; font-size:12px; font-variant-numeric:tabular-nums; }

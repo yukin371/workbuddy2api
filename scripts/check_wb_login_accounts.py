@@ -184,11 +184,88 @@ class TransientUpstreamTests(unittest.TestCase):
         self.assertNotIn("secret-value", ctx.exception.message)
 
 
+class CloudRegisterTests(unittest.TestCase):
+    """新号登录收尾：先云注册，再拉账号信息（修复 /v2/plugin/accounts 403）。"""
+
+    CRED = {"accessToken": "jwt.token.value", "domain": "www.workbuddy.cn"}
+
+    def _session(self, routes):
+        return FakeSession(routes)
+
+    def test_register_uses_bearer_and_domain(self):
+        sess = self._session({("GET", "/auth-v2/realms/copilot/user/register"): (
+            {"code": 200, "msg": "register success", "state": "registered"}, 200)})
+        from admin import wb_login_cloud as cloud
+        res = cloud.register_cloud_account(sess.client, self.CRED, wb_login.HOST, sess._headers)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["state"], "registered")
+        _m, path, kw = sess.client.calls[-1]
+        self.assertEqual(path, "/auth-v2/realms/copilot/user/register")
+        self.assertEqual(kw["headers"]["Authorization"], "Bearer jwt.token.value")
+        self.assertEqual(kw["headers"]["X-Domain"], "www.workbuddy.cn")
+
+    def test_prepare_account_registers_before_fetching(self):
+        sess = self._session({
+            ("GET", "/auth-v2/realms/copilot/user/register"): (
+                {"code": 200, "msg": "register success", "state": "registered"}, 200),
+            ("GET", "/v2/plugin/accounts"): {"code": 0, "data": {"accounts": [
+                {"uid": "uid-new", "nickname": "180****7513", "uin": "1"}]}},
+        })
+        account = wb_login._prepare_account(sess, self.CRED)
+        self.assertEqual(account["uid"], "uid-new")
+        paths = [c[1] for c in sess.client.calls]
+        self.assertEqual(paths, ["/auth-v2/realms/copilot/user/register",
+                                 "/v2/plugin/accounts"])
+
+    def test_plugin_403_html_is_not_fatal_and_console_account_fills_in(self):
+        class HtmlResponse(FakeResponse):
+            def json(self):
+                raise ValueError("not json")
+
+        def get(url, **kw):
+            if url.endswith("/v2/plugin/accounts"):
+                return HtmlResponse({}, 403)
+            if url.endswith("/auth-v2/realms/copilot/user/register"):
+                return FakeResponse({"code": 200, "state": "registered"})
+            if url.endswith("/console/accounts"):
+                return FakeResponse({"code": 0, "data": {"accounts": [
+                    {"uid": "uid-console", "nickname": "180****7513", "uin": "9",
+                     "type": "personal"}]}})
+            raise AssertionError(url)
+
+        sess = SimpleNamespace(client=SimpleNamespace(get=get, post=lambda *a, **k: None),
+                               _headers=lambda extra=None, referer=None: dict(extra or {}))
+        account = wb_login._prepare_account(sess, self.CRED)
+        self.assertEqual(account["uid"], "uid-console")
+
+    def test_unregistered_account_gives_clear_error(self):
+        class HtmlResponse(FakeResponse):
+            def json(self):
+                raise ValueError("not json")
+
+        sess = SimpleNamespace(client=SimpleNamespace(get=None, post=lambda *a, **k: None),
+                               _headers=lambda extra=None, referer=None: dict(extra or {}))
+        def get(url, **kw):
+            if url.endswith("/v2/plugin/accounts") or url.endswith("/console/accounts"):
+                return HtmlResponse({}, 403)
+            return FakeResponse({"code": 401, "msg": "missing Bearer token"}, 401)
+        sess.client.get = get
+        with self.assertRaises(wb_login.WbLoginError) as ctx:
+            wb_login._prepare_account(sess, self.CRED)
+        err = ctx.exception
+        self.assertEqual(err.reason, "account_register_failed")
+        self.assertIn("账号初始化未完成", err.message)
+        self.assertIn("401", err.message)
+        self.assertNotIn("jwt.token.value", err.message)
+
+
 class SourceGuardTests(unittest.TestCase):
     def test_no_placeholder_account_id_remains(self):
         source = (ROOT / "admin" / "wb_login.py").read_text(encoding="utf-8")
         self.assertNotIn("codebuddy@", source)
         self.assertIn("fetch_authorization_code", source)
+        self.assertIn("_prepare_account", source)
+        self.assertIn("register_cloud_account", source)
 
 
 if __name__ == "__main__":

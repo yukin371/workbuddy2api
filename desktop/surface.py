@@ -110,22 +110,42 @@ def _sync_on_ui(form) -> dict:
     scale = _dpi_scale(form)
     result = {"client": [width, height], "scale": scale, "repaired": False}
 
-    # A one-pixel size round-trip makes WinForms raise SizeChanged, which is
-    # what drives the WebView2 wrapper's own controller bounds update.
-    try:
-        if int(webview.Width) == width and int(webview.Height) == height:
-            webview.Width = max(1, width - 1)
-            webview.Width = width
-            webview.Height = max(1, height - 1)
-            webview.Height = height
-    except Exception as exc:
-        result["layout_error"] = str(exc)
-
     controller = None
     try:
         controller = _controller(webview)
     except Exception as exc:
         result["controller_error"] = str(exc)
+
+    # 只在尺寸 / DPI / 缩放真的不一致时才修复：正常状态下不要每次窗口
+    # focus 都做 1px 尺寸往返 —— 那会触发无谓的 resize，原生输入框的候选
+    # 弹层一出现就会被关掉。
+    needs_layout = False
+    try:
+        needs_layout = int(webview.Width) != width or int(webview.Height) != height
+    except Exception as exc:
+        result["layout_error"] = str(exc)
+    if controller is not None:
+        try:
+            bounds = controller.Bounds
+            if ((int(bounds.X), int(bounds.Y), int(bounds.Width), int(bounds.Height)) != (0, 0, width, height)
+                    or abs(float(controller.RasterizationScale) - scale) > 0.001
+                    or abs(float(controller.ZoomFactor) - 1.0) > 0.001):
+                needs_layout = True
+        except Exception:
+            needs_layout = True
+
+    # A one-pixel size round-trip makes WinForms raise SizeChanged, which is
+    # what drives the WebView2 wrapper's own controller bounds update.
+    if needs_layout:
+        try:
+            if int(webview.Width) == width and int(webview.Height) == height:
+                webview.Width = max(1, width - 1)
+                webview.Width = width
+                webview.Height = max(1, height - 1)
+                webview.Height = height
+        except Exception as exc:
+            result["layout_error"] = str(exc)
+
     if controller is not None:
         try:
             bounds = controller.Bounds

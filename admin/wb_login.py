@@ -738,25 +738,25 @@ def _fetch_credential(sess: PhoneLoginSession) -> dict:
     return data
 
 
-def _fetch_account(sess: PhoneLoginSession, credential: dict) -> dict:
-    """用刚拿到的 token 拉一次账号信息（拿 uid / 昵称 / 手机号用于落库与展示）。"""
-    token = credential["accessToken"]
-    domain = credential.get("domain") or urllib.parse.urlparse(HOST).netloc
-    r = sess.client.get(
-        f"{HOST}/v2/plugin/accounts",
-        headers=sess._headers({
-            "Authorization": "Bearer " + token,
-            "X-Domain": domain,
-            "X-No-User-Id": "true",
-            "X-No-Enterprise-Id": "true",
-            "X-No-Department-Info": "true",
-        }))
-    obj = _upstream_json(r)
-    if obj.get("code") != 0:
-        return {}
-    data = obj.get("data") or {}
-    accounts = data.get("accounts") or []
-    return accounts[0] if accounts else {}
+def _prepare_account(sess: PhoneLoginSession, cred: dict) -> dict:
+    """换取凭证后完成云账号注册并补齐账号信息。
+
+    新手机号经 OneID 建号后，WorkBuddy 云侧还没有账号记录：直接调
+    `/v2/plugin/accounts` 会 403（APISIX HTML），凭证也会因缺 uid 无法入库。
+    官方网页端登录后先用新 token 调 `user/register` 建档，账号接口才可用。
+    """
+    from admin import wb_login_cloud as cloud
+    reg = cloud.register_cloud_account(sess.client, cred, HOST, sess._headers)
+    account = cloud.fetch_plugin_account(sess.client, cred, HOST, sess._headers)
+    if not account.get("uid"):
+        account = cloud.fetch_console_account(sess.client, cred, HOST, sess._headers) or account
+    if not account.get("uid"):
+        detail = reg.get("message") or reg.get("error") or ""
+        raise WbLoginError(
+            f"WorkBuddy 账号初始化未完成（注册接口 HTTP {reg.get('status')} {detail}）".strip()
+            + "，请稍后重试或更换手机号", step="account_register",
+            reason="account_register_failed", upstream=reg.get("body"))
+    return account
 
 
 def verify_sms(sess: PhoneLoginSession, code: str) -> dict:
@@ -827,7 +827,7 @@ def _verify_sms_locked(sess: PhoneLoginSession, code: str) -> dict:
 
     # 11) 换取凭证
     cred = _fetch_credential(sess)
-    account = _fetch_account(sess, cred)
+    account = _prepare_account(sess, cred)
 
     built = build_credential_json(cred, account)
     check = validate_credential(built)
