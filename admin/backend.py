@@ -13,7 +13,23 @@ from contextlib import contextmanager
 
 import httpx
 
-from converter import BACKEND, CredentialManager  # 复用既有后端鉴权 / 刷新 / 模型 / 额度逻辑
+_lazy_converter = None
+
+
+def _converter():
+    """惰性导入 converter：只有真正发起后端请求时才加载协议层，缩短启动导入。"""
+    global _lazy_converter
+    if _lazy_converter is None:
+        import converter  # 复用既有后端鉴权 / 刷新 / 模型 / 额度逻辑
+        _lazy_converter = converter
+    return _lazy_converter
+
+
+def __getattr__(name):
+    """兼容旧引用：`backend.BACKEND` / `backend.CredentialManager` 首次访问时才加载。"""
+    if name in ("BACKEND", "CredentialManager"):
+        return getattr(_converter(), name)
+    raise AttributeError(name)
 
 #: 项目根加入 sys.path，便于导入根目录的 wb_install（与 converter 同级）。
 #: admin 包可能在 `uvicorn admin.server:app` 下被导入，此时根目录不一定在
@@ -215,7 +231,7 @@ class AccountSession:
 
     def __init__(self, auth_json: str):
         self._http = None
-        self.cm = CredentialManager.from_json(auth_json)
+        self.cm = _converter().CredentialManager.from_json(auth_json)
 
     @contextmanager
     def http_client(self, timeout=15):
@@ -262,7 +278,7 @@ class AccountSession:
     def fetch_model_busy(self, models: list[str]) -> dict:
         """Official desktop endpoint: at most 50 models, five-second timeout."""
         with httpx.Client(timeout=5) as client:
-            response = client.post(f"{BACKEND}/v2/chat/busy", json={"models": models},
+            response = client.post(f"{_converter().BACKEND}/v2/chat/busy", json={"models": models},
                                    headers=self.get_headers(cprofile.risk_headers()))
         response.raise_for_status()
         return response.json()
@@ -382,7 +398,7 @@ class AccountSession:
         等业务失败走 HTTP 400，需要调用方读取 msg 判定，故这里把结果结构化返回。
         """
         headers = self.cm.get_headers()
-        url = f"{BACKEND}{path}"
+        url = f"{_converter().BACKEND}{path}"
         try:
             with self.http_client(timeout=15) as c:
                 if method.upper() == "GET":
@@ -752,7 +768,7 @@ class AccountSession:
         headers["Content-Type"] = "application/json"
         try:
             with self.http_client(timeout=httpx.Timeout(10, connect=5)) as c:
-                with c.stream("POST", f"{BACKEND}/v2/chat/completions",
+                with c.stream("POST", f"{_converter().BACKEND}/v2/chat/completions",
                               headers=headers, json=body) as r:
                     status = r.status_code
                     # 读完（或读到足够判断的量）后关闭，避免连接悬挂
@@ -929,7 +945,7 @@ class AccountSession:
 
     def _chat_json(self, path: str, body: dict | None = None) -> dict:
         """向 chat 域发请求并返回 data 段；失败返回 {}。"""
-        url = BACKEND.rstrip("/") + path
+        url = _converter().BACKEND.rstrip("/") + path
         try:
             with self.http_client(timeout=25) as c:
                 if body is None:
@@ -1186,7 +1202,7 @@ class AccountSession:
             m = dict(e)
             m.update(fp)
             arr.append(m)
-        url = BACKEND.rstrip("/") + "/v2/report"
+        url = _converter().BACKEND.rstrip("/") + "/v2/report"
         try:
             with self.http_client(timeout=25) as c:
                 r = c.post(url, headers=self._desktop_headers(), json=arr)
@@ -1523,8 +1539,8 @@ class AccountSession:
         """候选基址：账号业务域优先，再回落 copilot 域（与官方同序）。"""
         domain = self._domain() or "www.workbuddy.cn"
         bases = [f"https://{domain}"]
-        if BACKEND not in bases:
-            bases.append(BACKEND)
+        if _converter().BACKEND not in bases:
+            bases.append(_converter().BACKEND)
         return bases
 
     def ardot_status(self) -> str:

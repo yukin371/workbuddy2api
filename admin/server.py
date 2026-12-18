@@ -70,13 +70,15 @@ _ensure_admin_logging()
 # converter 用本机桌面登录态直连后端，并额外提供 /v1/responses、/v1/messages（Anthropic）、
 # /v1/balance 等协议；与管理后台自带的 /v1/chat/completions、/v1/models（带 Key 配额托管）
 # 路径互不冲突。缺依赖时自动降级为只跑管理后台。
+# 这里只检测模块是否可用；真正 import converter 推迟到确认配置了 CONVERTER_API_KEY 后，
+# 未启用 /gw 时（桌面版默认）启动无需加载 converter 协议层。
 try:
     if os.getenv("WORKBUDDY_ANDROID") == "1":
         raise ImportError("Android uses the account-pool /v1 gateway")
-    from converter import app as converter_app, CONFIG as _conv_cfg
-    _CONVERTER_EMBEDDED = True
+    import importlib.util
+
+    _CONVERTER_EMBEDDED = importlib.util.find_spec("converter") is not None
 except Exception:  # pragma: no cover - 降级分支
-    converter_app = None
     _CONVERTER_EMBEDDED = False
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -422,51 +424,44 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 # 内嵌 converter 网关到 /gw 前缀（单端口部署）。设置脱敏与日志路径以对齐独立运行时的行为。
 if _CONVERTER_EMBEDDED:
-    import os
-
-    _conv_cfg["desensitize"] = os.getenv("CONVERTER_DESENSITIZE", "1") != "0"
-    _conv_cfg["log_path"] = os.getenv(
-        "CONVERTER_LOG", str(STATIC_DIR.parent.parent / "logs" / "converter-embedded.log")
-    )
-
-    # 补上登录凭据。CONFIG["cred"] 只在 converter.py 的 main() 里赋值，而这里是
-    # import 进来挂载的（main() 永不执行），所以它默认恒为 None —— 结果是 /gw 下
-    # 所有需要凭据的端点一律 503（含 Claude Code 用的 /gw/v1/messages）。
-    # 这里按独立运行时的同样逻辑补一次初始化。
-    # 注意：服务若以非桌面登录账户运行，需用 CODEBUDDY_AUTH_DIR 指向该账户的 auth 目录。
-    if _conv_cfg.get("cred") is None:
-        try:
-            from converter import CredentialManager, find_auth_file
-
-            _auth_file = find_auth_file()
-            if _auth_file:
-                _conv_cfg["cred"] = CredentialManager(_auth_file)
-        except Exception:
-            pass
-
     # /gw 的鉴权开关。converter._check_auth() 的实现是 `if not key: return` ——
     # key 为空就等于完全不鉴权，而本服务默认监听 0.0.0.0，那等于把桌面端账号的
     # 额度向整个网络开放。所以只认环境变量，不做任何默认值兜底。
-    _conv_cfg["api_key"] = os.getenv("CONVERTER_API_KEY", "")
-
+    # ⚠️ fail-closed：没配 Key 就**不挂载** /gw，也不导入 converter（桌面版默认免加载）。
+    _gw_api_key = os.getenv("CONVERTER_API_KEY", "")
     _log = logging.getLogger("admin.server")
-    if _conv_cfg.get("cred") is None:
-        _log.warning(
-            "/gw 未取得桌面端登录凭据，/gw/v1/* 将返回 503。"
-            "请确认桌面端已登录，或用 CODEBUDDY_AUTH_DIR 指定 auth 目录。"
-        )
-
-    # ⚠️ fail-closed：没配 Key 就**不挂载** /gw，而不是挂上去裸奔。
-    # 原来只打一条 warning 就照常 mount，等于「默认无鉴权」——
-    # 只要换机/重部署时漏了 CONVERTER_API_KEY，整套 /gw/v1/*（含
-    # /v1/chat/completions、/v1/messages）就对任何访问者开放，可任意白嫖额度。
-    # 安全审计把它列为「中」风险，但那只是因为它看到线上恰好配了 Key。
-    # 宁可少一个功能，也不要一个默认开放的后门。
-    if not _conv_cfg["api_key"]:
+    if not _gw_api_key:
         _log.error(
             "未配置 CONVERTER_API_KEY —— **拒绝挂载 /gw**（拒绝默认无鉴权的网关）。"
             "如需使用内嵌网关，请在 .env 中设置 CONVERTER_API_KEY 后重启。"
         )
     else:
+        from converter import app as converter_app, CONFIG as _conv_cfg
+
+        _conv_cfg["desensitize"] = os.getenv("CONVERTER_DESENSITIZE", "1") != "0"
+        _conv_cfg["log_path"] = os.getenv(
+            "CONVERTER_LOG", str(STATIC_DIR.parent.parent / "logs" / "converter-embedded.log")
+        )
+        _conv_cfg["api_key"] = _gw_api_key
+
+        # 补上登录凭据。CONFIG["cred"] 只在 converter.py 的 main() 里赋值，而这里是
+        # import 进来挂载的（main() 永不执行），所以它默认恒为 None —— 结果是 /gw 下
+        # 所有需要凭据的端点一律 503（含 Claude Code 用的 /gw/v1/messages）。
+        # 这里按独立运行时的同样逻辑补一次初始化。
+        # 注意：服务若以非桌面登录账户运行，需用 CODEBUDDY_AUTH_DIR 指向该账户的 auth 目录。
+        if _conv_cfg.get("cred") is None:
+            try:
+                from converter import CredentialManager, find_auth_file
+
+                _auth_file = find_auth_file()
+                if _auth_file:
+                    _conv_cfg["cred"] = CredentialManager(_auth_file)
+            except Exception:
+                pass
+        if _conv_cfg.get("cred") is None:
+            _log.warning(
+                "/gw 未取得桌面端登录凭据，/gw/v1/* 将返回 503。"
+                "请确认桌面端已登录，或用 CODEBUDDY_AUTH_DIR 指定 auth 目录。"
+            )
         app.mount("/gw", converter_app)
         _log.info("/gw 已挂载（已配置 CONVERTER_API_KEY，/v1/* 强制校验）")

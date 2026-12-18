@@ -5,7 +5,6 @@ import hmac
 import os
 from datetime import datetime, timedelta
 
-import jwt
 from fastapi import Header, HTTPException
 
 from admin.config import settings
@@ -17,12 +16,16 @@ from admin.models import ApiKey
 # ---------------------------------------------------------------------------
 
 def create_admin_token() -> str:
+    import jwt  # 惰性导入：jwt/cryptography 仅在真正签发或校验令牌时加载
+
     exp = datetime.utcnow() + timedelta(hours=settings.JWT_EXPIRE_HOURS)
     return jwt.encode({"sub": settings.ADMIN_USERNAME, "exp": exp},
                       settings.JWT_SECRET, algorithm="HS256")
 
 
 def verify_admin_token(token: str | None):
+    import jwt
+
     if not token:
         raise HTTPException(status_code=401, detail="未登录")
     try:
