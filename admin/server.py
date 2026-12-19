@@ -1,6 +1,7 @@
 """管理后台 FastAPI 入口：登录、挂载路由、托管前端静态页、启动时建库建表。"""
 import logging
 import os
+import threading
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
@@ -17,12 +18,7 @@ from admin.routers import (accounts, credits, groups,
                            proxy, schedules, stats, sync)
 from admin.ratelimit import (clear_failures, get_trusted_client_ip,
                              is_locked, record_failure)
-from admin.security import (
-    create_admin_token,
-    hash_password,
-    require_admin,
-    verify_password,
-)
+from admin.security import create_admin_token, hash_password, require_admin, verify_password
 from admin.gateway_limits import GatewayAdmissionMiddleware
 from admin.routers import releases
 from admin.routers import audio
@@ -261,15 +257,17 @@ def _startup():
     except Exception:
         logger.exception("客户端版本发现失败（不影响启动）")
 
-    # 调度器只在数据库可用时启动（否则它每 15s 都会失败一次，纯属噪音）
     if db_ok:
-        from admin.scheduler import start_scheduler
-        start_scheduler()
-        try:
-            from admin.post_login import resume
-            resume()
-        except Exception:
-            logger.exception("恢复登录后自动任务失败（不影响服务启动）")
+        # 调度器种子与登录后恢复不阻塞 uvicorn 就绪：放后台线程，异常只记日志。
+        def _post_start():
+            try:
+                from admin.scheduler import start_scheduler
+                start_scheduler()
+                from admin.post_login import resume
+                resume()
+            except Exception:
+                logger.exception("后台启动任务失败（不影响服务启动）")
+        threading.Thread(target=_post_start, name="wb-post-start", daemon=True).start()
 
     # 预热设备风控 token：桌面端不存在时也会填上负缓存，
     # 避免每个请求都在事件循环里同步 fork 一次 node 造成阻塞。

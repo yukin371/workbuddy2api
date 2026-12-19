@@ -136,7 +136,7 @@ def restore(file: UploadFile = File(...)):
         try:
             _overwrite_database(upload)
             from admin.db import init_db
-            if not init_db():
+            if not init_db(force=True):
                 raise RuntimeError("数据库迁移失败")
         except Exception as exc:
             _overwrite_database(safety)

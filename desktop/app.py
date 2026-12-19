@@ -9,13 +9,13 @@ import socket
 import sys
 import threading
 import time
-import urllib.request
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import webbrowser
 
 from desktop import updater
+from desktop.autostart import AutostartMixin
 from desktop.backend_runtime import EmbeddedBackend
 from desktop.bridge import Bridge
 from desktop.common import ROOT, VERSION, atomic_json, data_dir, fill_defaults, local_console_url
@@ -128,7 +128,7 @@ def backend(port: int):
         raise RuntimeError(embedded.error)
 
 
-class DesktopAPI(PortableSyncMixin):
+class DesktopAPI(PortableSyncMixin, AutostartMixin):
     def __init__(self, base: Path, config: dict, mirror=None):
         self.base, self.config = base, config
         self._init_portable(mirror)
@@ -232,14 +232,16 @@ class DesktopAPI(PortableSyncMixin):
             result, handled = self.updates.cached(channel), True
         result.update(runtime=self.runtime_message, update=self.update_state,
                       startup_prompt_handled=handled,
-                      auto_update=self.auto_update_enabled(), **self.portable_update_fields())
+                      auto_update=self.auto_update_enabled(), **self.portable_update_fields(),
+                      **self.autostart_update_fields())
         return result
 
     def auto_update_enabled(self) -> bool:
         return bool(self.config.get("auto_update", False))
 
     def update_settings(self):
-        return {"auto_update": self.auto_update_enabled(), "channel": self.update_channel()}
+        return {"auto_update": self.auto_update_enabled(), "channel": self.update_channel(),
+                **self.autostart_update_fields()}
 
     def set_auto_update(self, enabled):
         self.config["auto_update"] = bool(enabled)
@@ -400,8 +402,6 @@ class DesktopAPI(PortableSyncMixin):
                 self._backend.stop()
             preferred_port = int(self.config.get("port", 8790))
             self.port = select_port(preferred_port)
-            nonce = secrets.token_urlsafe(32)
-            os.environ["WB_DESKTOP_BOOT"] = nonce
             backend = EmbeddedBackend(self.base, self.port)
             self._backend = backend
             backend.start()
@@ -413,12 +413,9 @@ class DesktopAPI(PortableSyncMixin):
             while not self.closing.is_set() and time.monotonic() < deadline:
                 if not backend.alive():
                     raise RuntimeError(f"本地服务启动失败：{backend.error or '见 logs/desktop.log'}")
-                try:
-                    request = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/app/desktop-ready",
-                                                      headers={"X-Desktop-Boot": nonce})
-                    with urllib.request.urlopen(request, timeout=1) as response:
-                        if not json.load(response).get("ready"):
-                            continue
+                # server.started 在端口 bind 完成后置 True：直接看进程内状态，
+                # 省掉 HTTP 轮询（含 50ms 间隔）再进入控制台加载。
+                if backend.ready():
                     save_port(self.base, self.config, self.port, preferred_port)
                     if not self.closing.is_set():
                         updater.mark_start(True, port=self.port)
@@ -438,8 +435,7 @@ class DesktopAPI(PortableSyncMixin):
                         logging.exception("Failed to load console URL")
                     self._maybe_smoke()
                     return
-                except OSError:
-                    self.closing.wait(.05)
+                self.closing.wait(.02)
             if not self.closing.is_set():
                 raise RuntimeError("本地服务启动超时，可以点击重试")
         except Exception as exc:

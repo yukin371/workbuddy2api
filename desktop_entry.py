@@ -46,6 +46,9 @@ if __name__ == "__main__":
         os.environ["ADMIN_GATEWAY_LIMIT_BACKEND"] = "memory"
         os.environ.setdefault("ADMIN_JWT_SECRET", "warmup-only-not-a-secret-0123456789")
         os.environ.setdefault("CONVERTER_LOG", str(temp / "wb-warmup.log"))
+        # 桌面真实启动一定带 CONVERTER_API_KEY 并加载 converter；预热走同一路径，
+        # 提前把 converter 的模块与扩展读进文件缓存。
+        os.environ.setdefault("CONVERTER_API_KEY", "wb-warmup-key")
         try:
             from admin import server  # noqa: F401
             try:

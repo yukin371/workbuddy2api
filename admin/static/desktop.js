@@ -18,8 +18,7 @@ window.WBDesktop = (() => {
   positionFooter();
   const element = (tag, text, className) => {
     const el = document.createElement(tag);
-    if (text !== undefined) el.textContent = text;
-    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text; if (className) el.className = className;
     return el;
   };
   const button = (text, action, primary = false) => {
@@ -86,6 +85,12 @@ window.WBDesktop = (() => {
       });
       toggle.append(box, element('span', '自动更新：启动时及每 5 小时自动检查、下载并安装新版本'));
       dialog.append(toggle);
+      if (releases?.autostart_available) {
+        const auto = element('label', undefined, 'wb-update-toggle'), abox = element('input');
+        abox.type = 'checkbox'; abox.checked = !!releases?.autostart;
+        abox.addEventListener('change', async () => { try { const r = await pywebview.api.set_autostart(abox.checked); if (r.error) throw new Error(r.error); if (releases) releases.autostart = !!r.autostart; } catch (error) { abox.checked = !abox.checked; document.getElementById('wbUpdateStatus').textContent = error.message; } });
+        auto.append(abox, element('span', '开机自启：登录 Windows 后自动在托盘运行本地服务')); dialog.append(auto);
+      }
       if (releases?.portable_sync_available) {
         const portable = element('label', undefined, 'wb-update-toggle');
         const pbox = element('input'); pbox.type = 'checkbox'; pbox.checked = !!releases?.portable_sync;
@@ -249,11 +254,9 @@ window.WBDesktop = (() => {
     await showUpdates();
     await check(false, true);
   }
-  let surfaceTimer;
-  function syncSurface() { if (native) Promise.resolve(pywebview.api.sync_surface?.()).catch(() => {}); }
+  let surfaceTimer; function syncSurface() { if (native) Promise.resolve(pywebview.api.sync_surface?.()).catch(() => {}); }
   function scheduleSurface() { clearTimeout(surfaceTimer); surfaceTimer = setTimeout(syncSurface, 80); }
-  addEventListener('resize', scheduleSurface); addEventListener('focus', scheduleSurface);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleSurface(); });
+  addEventListener('resize', scheduleSurface); addEventListener('focus', scheduleSurface); document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleSurface(); });
   async function initializeNative() {
     if (initialized) return;
     initialized = true; native = true;

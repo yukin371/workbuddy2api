@@ -123,7 +123,10 @@ window.WBReview = (() => {
           '" title="' + hint + '" onclick="WBReview.setUpdateChannel(\'' + value + '\')">' + text + '</button>').join('') +
         '</div><label class="maintenance-toggle"><input type="checkbox" id="maintenanceAutoUpdate"' +
         (settings.auto_update ? ' checked' : '') +
-        ' onchange="WBReview.toggleAutoUpdate(this.checked)">自动更新（启动时及每 5 小时自动检查并安装）</label>' : '';
+        ' onchange="WBReview.toggleAutoUpdate(this.checked)">自动更新（启动时及每 5 小时自动检查并安装）</label>' +
+        (settings.autostart_available ? '<label class="maintenance-toggle"><input type="checkbox" id="maintenanceAutostart"' +
+          (settings.autostart ? ' checked' : '') +
+          ' onchange="WBReview.toggleAutostart(this.checked)">开机自启（登录 Windows 后在托盘自动启动本地服务）</label>' : '') : '';
       panel.innerHTML = '<section class="card maintenance-version"><div class="maintenance-version-head"><div><span class="maintenance-eyebrow">软件版本</span><h2>保持更新，安心使用</h2></div><span class="maintenance-status ' +
         tone + '"><i class="fa-solid ' + icon + '" aria-hidden="true"></i>' + status +
         '</span></div><div class="maintenance-version-values"><div><span>当前版本</span><strong>' + esc(data.version) +
@@ -176,6 +179,19 @@ window.WBReview = (() => {
       toast(error.message, 'err');
     }
   }
+  async function toggleAutostart(enabled) {
+    const bridge = window.pywebview?.api, box = document.getElementById('maintenanceAutostart');
+    if (!bridge?.set_autostart) return;
+    try {
+      const result = await bridge.set_autostart(enabled);
+      if (result?.error) throw new Error(result.error);
+      if (box) box.checked = !!result.autostart;
+      toast(result.autostart ? '已开启开机自启：登录 Windows 后自动在托盘启动本地服务' : '已关闭开机自启', 'ok');
+    } catch (error) {
+      if (box) box.checked = !enabled;
+      toast(error.message, 'err');
+    }
+  }
   async function backup() {
     try {
       const response = await api('/api/maintenance/backup', {method:'POST'});
@@ -212,6 +228,6 @@ window.WBReview = (() => {
     try { await json('/api/accounts/' + id, {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({max_in_flight:value})}); closeModal(); loadAccounts(); } catch (error) { toast(error.message,'err'); }
   }
   return {loadJournal, resetJournal, journalPage:delta => loadJournal(Math.max(1,page+delta)), loadUpdate,
-          checkUpdateNow: () => loadUpdate(true), setUpdateChannel, toggleAutoUpdate, selectInstall,
+          checkUpdateNow: () => loadUpdate(true), setUpdateChannel, toggleAutoUpdate, toggleAutostart, selectInstall,
           backup, restoreBackup, accountLimit, saveLimit};
 })();

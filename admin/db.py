@@ -1,7 +1,5 @@
 """SQLAlchemy 引擎 / 会话 / Base，并负责建库建表。"""
-import logging
-import re
-import time
+import logging, re, time
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -69,10 +67,10 @@ def ensure_database():
 
 #: 启动阶段访问数据库的重试次数与间隔（秒）。
 #:
+#: 启动阶段访问数据库的重试次数与间隔（秒）。
 #: 为什么必须重试而不是直接抛：`_startup()` 里任何异常都会让 uvicorn 启动失败、
 #: 进程直接退出。而这台机器内存只有 1870MB，MySQL 已被内核 OOM 杀掉过多次；
-#: MySQL 重启的那几十秒里，服务启动必然失败并退出，nginx 侧表现为 502
-#: —— 这正是「线上老是崩、老师就断开了」的直接成因。
+#: MySQL 重启的那几十秒里，服务启动必然失败并退出，nginx 侧表现为 502。
 #: 改为「重试 + 降级启动」后：MySQL 短暂不可用只会让请求返回 503，
 #: 进程不再退出，MySQL 一恢复（连接池有 pool_pre_ping）就自动恢复正常。
 _STARTUP_RETRIES = 30
@@ -104,14 +102,20 @@ def _retry_db_startup(label: str, fn) -> bool:
     return False
 
 
-def init_db() -> bool:
-    """建表 + 迁移。返回 True 表示成功；False 表示数据库暂不可用（降级启动）。
+_init_sig = None; _columns_cache: dict = {}
 
-    绝不向上抛异常：调用方在 FastAPI 的 startup 钩子里，抛出去会让整个服务退出。
+def init_db(force: bool = False) -> bool:
+    """建表 + 迁移。返回 True 成功；False 数据库暂不可用（降级启动），绝不向上抛异常。
+    force=True 强制重跑（备份恢复后）；同一引擎已初始化则跳过（EmbeddedBackend 已先建库）。
     """
+    global _init_sig
+    sig = (id(engine), str(engine.url))
+    if not force and _init_sig == sig:
+        return True
+
     def _do():
         from admin import models  # noqa: F401  确保模型已注册
-
+        _columns_cache.clear()
         Base.metadata.create_all(bind=engine)
 
         # 迁移：给 api_keys 表加 key_full 列（若不存在）
@@ -207,7 +211,10 @@ def init_db() -> bool:
 
         # 迁移：创建 system_settings / schedules 表（create_all 已处理，这里仅兜底）
 
-    return _retry_db_startup("建表/迁移", _do)
+    ok = _retry_db_startup("建表/迁移", _do)
+    if ok:
+        _init_sig = sig
+    return ok
 
 
 def wait_database_ready() -> bool:
@@ -219,11 +226,14 @@ def _ensure_column(table: str, col: str, col_type: str, default: str = ""):
     """检查并添加缺失的列（MySQL 兼容）。表名/列名经白名单校验；其余参数走绑定。"""
     try:
         if engine.dialect.name == "sqlite":
-            exists = any(c["name"] == col for c in inspect(engine).get_columns(table))
-            if not exists:
+            key = (engine, table)
+            if key not in _columns_cache:
+                _columns_cache[key] = {c["name"] for c in inspect(engine).get_columns(table)}
+            if col not in _columns_cache[key]:
                 with engine.begin() as conn:
                     conn.execute(text(f'ALTER TABLE "{_safe_ident(table)}" '
                                       f'ADD COLUMN "{_safe_ident(col)}" {col_type} {default}'))
+                _columns_cache[key].add(col)
             return
         with engine.connect() as conn:
             result = conn.execute(

@@ -37,6 +37,9 @@ class Bridge:
     def set_portable_sync(self, enabled):
         return self._controller.set_portable_sync(enabled)
 
+    def set_autostart(self, enabled):
+        return self._controller.set_autostart(enabled)
+
     def set_update_channel(self, channel):
         return self._controller.set_update_channel(channel)
 

@@ -1,6 +1,6 @@
 # Windows 桌面版
 
-支持 Windows 10（1809 及以后）/ Windows 11 x64。从 Releases 下载 `WorkBuddy2API-版本-windows-x64.zip`，解压后双击文件夹内 `WorkBuddy2API-版本-windows-x64.exe`，会自动启动本地服务并打开工作台，无需安装 Python、pip、MySQL 或 Redis，也无需填写后台用户名和密码。关闭窗口后服务继续驻留托盘，可从托盘图标重新打开或停止；开机自启（`--tray`）同样会自动启动服务但保持后台驻留。
+支持 Windows 10（1809 及以后）/ Windows 11 x64。从 Releases 下载 `WorkBuddy2API-版本-windows-x64.zip`，解压后双击文件夹内 `WorkBuddy2API-版本-windows-x64.exe`，会自动启动本地服务并打开工作台，无需安装 Python、pip、MySQL 或 Redis，也无需填写后台用户名和密码。关闭窗口后服务继续驻留托盘，可从托盘图标重新打开或停止；开机自启（`--tray`）同样会自动启动服务但保持后台驻留。可在“版本与更新”窗口、维护页“软件版本”或托盘菜单切换**开机自启**开关：开启后写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（值为当前 EXE 路径加 `--tray`），登录 Windows 后自动在托盘启动本地服务；更新换到新版本目录后启动托盘会自动刷新该路径。
 
 Python 运行时、项目全部 Python 依赖、网页、字体及图标都内置在版本目录（`_internal/` 与主 EXE）中，采用 onedir 打包。桌面版自动使用 SQLite（WAL 模式）与内存限流，默认监听 `0.0.0.0:8790`，支持本机与局域网访问。后续优先使用 `config.json` 保存的端口；该端口被占用时先等待旧实例释放，仍被占用才临时改用空闲端口，且不会把临时端口写回配置，避免已绑定该端口的客户端（如 WorkBuddy 自定义模型）断连。API Keys 页可选择并复制检测到的局域网地址；本地应用自动进入工作台，远程管理页仍需要登录。
 

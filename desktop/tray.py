@@ -14,15 +14,12 @@ from __future__ import annotations
 
 import logging
 import os
-import sys
 import threading
-import winreg
 from pathlib import Path
 
-logger = logging.getLogger("desktop.tray")
+from desktop.autostart import autostart_enabled, set_autostart, sync_autostart
 
-AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-AUTOSTART_NAME = "WorkBuddy2API"
+logger = logging.getLogger("desktop.tray")
 
 STATE_LABELS = {"running": "运行中", "starting": "启动中", "stopped": "已停止"}
 # The badge colour tracks service health so the icon reports state at a glance.
@@ -97,39 +94,6 @@ def compose(base, state: str, box: int = 64):
 
 
 # ---------------------------------------------------------------------------
-# Autostart (HKCU Run)
-# ---------------------------------------------------------------------------
-
-def autostart_enabled() -> bool:
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY) as handle:
-            value, _ = winreg.QueryValueEx(handle, AUTOSTART_NAME)
-            return bool(value)
-    except OSError:
-        return False
-
-
-def set_autostart(enabled: bool) -> bool:
-    """Register or clear this EXE under HKCU Run. Requires a frozen build."""
-    if not getattr(sys, "frozen", False):
-        return False  # a source checkout has no stable entry point to register
-    command = f'"{sys.executable}" --tray'
-    try:
-        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE) as handle:
-            if enabled:
-                winreg.SetValueEx(handle, AUTOSTART_NAME, 0, winreg.REG_SZ, command)
-            else:
-                try:
-                    winreg.DeleteValue(handle, AUTOSTART_NAME)
-                except OSError:
-                    pass
-        return True
-    except OSError:
-        logger.warning("开机自启设置失败", exc_info=True)
-        return False
-
-
-# ---------------------------------------------------------------------------
 # Controller
 # ---------------------------------------------------------------------------
 
@@ -150,6 +114,7 @@ class TrayController:
         if not available() or self.icon is not None:
             return False
         try:
+            sync_autostart()
             self._base_image = load_base_image(self.root)
             self.icon = pystray.Icon(
                 "workbuddy2api",
