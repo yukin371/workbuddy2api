@@ -2,7 +2,6 @@
 import glob
 import json
 import os
-import shutil
 from datetime import datetime, timezone, timedelta
 import time
 from typing import Literal, Optional
@@ -217,10 +216,8 @@ def export_accounts(
 
 
 def _client_auth_dir() -> str:
-    d = settings.CLIENT_AUTH_DIR or os.path.expandvars(
-        r"%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth"
-    )
-    return os.path.expandvars(d)
+    from wb_auth_storage import resolve_client_auth_dir
+    return resolve_client_auth_dir(settings.CLIENT_AUTH_DIR)
 
 
 def _apply_meta(acc: Account, auth_json: str, profile: dict | None = None,
@@ -1040,13 +1037,11 @@ def inject_to_client(acc_id: int, body: InjectIn, _: bool = Depends(require_admi
     if not os.path.isdir(d):
         raise HTTPException(status_code=500, detail=f"客户端登录目录不存在: {d}")
     target = os.path.join(d, "workbuddy-desktop.info")
-    backup = None
-    if os.path.exists(target):
-        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-        backup = target + f".bak-{ts}"
-        shutil.copy2(target, backup)
+    from wb_auth_storage import backup_client_auth, mark_client_auth_active
+    backup = backup_client_auth(target, raw)
     with open(target, "w", encoding="utf-8") as f:
         f.write(raw)
+    mark_client_auth_active(target)
     return {"ok": True, "target": target, "backup": backup, "account": acc.name, "uid": acc.uid}
 
 

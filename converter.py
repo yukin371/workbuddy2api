@@ -178,33 +178,14 @@ def describe_client() -> str:
 # ---------------------------------------------------------------------------
 
 def auth_dirs() -> list[Path]:
-    """返回按优先级排列的候选 auth 目录。
-
-    优先级：
-      1. 显式配置的 CODEBUDDY_AUTH_DIR（部署在服务器上时应始终配置它）
-      2. 平台默认的桌面端数据目录
-      3. 项目内 `auth/`（把凭据随项目一起部署时用）
-      4. /opt/workbuddy2api/auth（历史部署路径）
-
-    3/4 是兜底：服务器（尤其 Linux 上没装桌面端）常常既没有平台默认目录，
-    也忘了配 CODEBUDDY_AUTH_DIR，结果 /gw 下所有端点 503。多列几个候选能让
-    「凭据放对地方」就自动生效，而不是必须记得配环境变量。
-    """
+    """Candidate auth directories, current 5.13+ layout first then legacy ones."""
     if os.getenv("WORKBUDDY_ANDROID") == "1":
         return []
     env_dir = os.environ.get("CODEBUDDY_AUTH_DIR")
     if env_dir:
         return [Path(env_dir)]
-    home = Path.home()
-    plat = sys.platform
-    if plat == "darwin":
-        dirs = [home / "Library" / "Application Support" / "CodeBuddyExtension" / "Data" / "Public" / "auth"]
-    elif plat == "win32":
-        local = Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local"))
-        dirs = [local / "CodeBuddyExtension" / "Data" / "Public" / "auth"]
-    else:
-        xdg = Path(os.environ.get("XDG_DATA_HOME", home / ".local" / "share"))
-        dirs = [xdg / "CodeBuddyExtension" / "Data" / "Public" / "auth"]
+    from wb_auth_storage import candidate_auth_dirs
+    dirs = candidate_auth_dirs()
     dirs.append(Path(__file__).resolve().parent / "auth")
     dirs.append(Path("/opt/workbuddy2api/auth"))
     return dirs

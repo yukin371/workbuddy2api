@@ -552,7 +552,7 @@ Anthropic 端点（`/v1/messages`）相关：
 内嵌 `/gw` 网关相关：
 
 - `CONVERTER_API_KEY` —— **必设**。`converter._check_auth()` 是 `if not key: return`，留空等于完全不鉴权，而服务默认监听 `0.0.0.0`
-- `CODEBUDDY_AUTH_DIR` —— converter 读取桌面端凭据的目录。**注意与 `ADMIN_CLIENT_AUTH_DIR` 是两个不同的变量**：后者给后台「扫描本机 / 注入本机」用。以 Windows 服务（LocalSystem）方式运行时两者都必须写**绝对路径**，否则 `%LOCALAPPDATA%` 会解析到空目录
+- `CODEBUDDY_AUTH_DIR` —— converter 读取桌面端凭据的目录。**注意与 `ADMIN_CLIENT_AUTH_DIR` 是两个不同的变量**：后者给后台「扫描本机 / 注入本机」用。两者留空都会自动识别 WorkBuddy 5.13+ 的 `~/.workbuddy/auth` 与旧版 `CodeBuddyExtension/Data/Public/auth`。以 Windows 服务（LocalSystem）方式运行时两者都必须写**绝对路径**，否则 `%LOCALAPPDATA%` / `%USERPROFILE%` 会解析到系统配置目录
 - `CONVERTER_DESENSITIZE` · `CONVERTER_LOG`
 
 ### 3.6 已知限制
@@ -1672,8 +1672,8 @@ python converter.py --desensitize --log converter.log
 
 ### 常见问题
 
-- **找不到登录文件**：桌面端没登录，或登录目录不在默认路径（macOS `~/Library/Application Support/CodeBuddyExtension/Data/Public/auth`；Windows `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth`；Linux `~/.local/share/CodeBuddyExtension/Data/Public/auth`）。
-- **401**：本地 401 = 启用了 `--api-key` 但客户端没带同 key；后端 401 = 腾讯 token 失效，重开桌面端登录。
+- **找不到登录文件**：桌面端没登录，或登录目录不在默认路径（WorkBuddy 5.13+ 为 `~/.workbuddy/auth`，可用 `WORKBUDDY_CONFIG_DIR` 改写；旧版为 macOS `~/Library/Application Support/CodeBuddyExtension/Data/Public/auth`、Windows `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth`、Linux `~/.local/share/CodeBuddyExtension/Data/Public/auth`）。
+- **401**：本地 401 = 启用了 `--api-key` 但客户端没带同 key；后端 401 = 腾讯 token 失效（或 refresh token 被上游吊销，返回 `invalid_grant: refresh token revoked`），需要重新登录。
 - **响应慢**：换更快的模型如 `deepseek-v4-flash`。
 - **被「敏感内容」拦截**：多为 agent runtime 文本触发（DoS / exploit / credential / sandbox / escalation / 竞争品牌词 / tool description 安全术语）。排查顺序：开 `--log` → 看 `REQUEST BODY` → Codex 看 `RESPONSES PROJECTION` → 开 `--desensitize` → 仍不稳试 `--desensitize --no-compact`。
 - **签到 / 对话被风控**：确认本机装了桌面端且 `turing_helper.js` 能取到 token（`X-Device-Token` 已注入）。可 `python -c "from admin.turing_token import get_device_token; print(get_device_token())"` 验证。

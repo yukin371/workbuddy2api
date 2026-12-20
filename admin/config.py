@@ -40,11 +40,9 @@ class Settings:
     # 后端（CodeBuddy / WorkBuddy）
     BACKEND = os.getenv("ADMIN_BACKEND", "https://copilot.tencent.com")
 
-    # 本机 WorkBuddy/CodeBuddy 桌面端登录态目录（用于「扫描本机 / 注入切换」）
-    CLIENT_AUTH_DIR = os.getenv(
-        "ADMIN_CLIENT_AUTH_DIR",
-        r"%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth",
-    )
+    # 本机 WorkBuddy/CodeBuddy 桌面端登录态目录（用于「扫描本机 / 注入切换」）；
+    # 留空则自动识别 5.13+ 的 ~/.workbuddy/auth 与旧版 CodeBuddyExtension 目录。
+    CLIENT_AUTH_DIR = os.getenv("ADMIN_CLIENT_AUTH_DIR", "")
 
     # 管理后台登录
     #
