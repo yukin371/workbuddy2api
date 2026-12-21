@@ -300,6 +300,9 @@ class UpdateService:
 
 
 _FOLDER_RE = re.compile(r"^WorkBuddy2API-[0-9A-Za-z.\-]+-windows-x64$")
+#: Flat installs unpack the next release beside the running EXE (same volume)
+#: so the hand-off can rename `_internal` into place almost instantly.
+STAGING_DIR_NAME = "_update"
 
 
 def is_install_folder(name: str) -> bool:
@@ -331,12 +334,12 @@ def warmup_install(exe: Path, fast: float = 6.0, attempts: int = 3) -> None:
 
 def extract_bundle(zip_path: Path, install_root: Path, folder: str | None = None,
                    progress=None) -> Path:
-    """Extract into ``install_root/<folder>``; every member must stay inside that folder."""
+    """Extract into ``install_root/_update`` (flat install staging); members must stay inside."""
     folder = str(folder or zip_path.stem)
     if not is_install_folder(folder):
         raise ValueError("更新包命名无效")
     install_root.mkdir(parents=True, exist_ok=True)
-    temp = install_root / (folder + ".extracting")
+    temp = install_root / (STAGING_DIR_NAME + ".extracting")
     shutil.rmtree(temp, ignore_errors=True)
     try:
         with zipfile.ZipFile(zip_path) as archive:
@@ -364,7 +367,7 @@ def extract_bundle(zip_path: Path, install_root: Path, folder: str | None = None
         executable = temp / f"{folder}.exe"
         if not executable.is_file() or not (temp / "_internal").is_dir():
             raise ValueError("更新包内容不完整")
-        final = install_root / folder
+        final = install_root / STAGING_DIR_NAME
         if final.exists():
             shutil.rmtree(final)
         temp.replace(final)

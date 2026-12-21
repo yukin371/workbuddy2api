@@ -23,7 +23,8 @@ from desktop.portable_sync import PortableSyncMixin, open_portable_mirror
 from desktop.runtime import configure_node, ensure_node, ensure_webview2
 from desktop.splash import SPLASH
 from desktop.tray import TrayController
-from desktop.updates import CHANNELS, UpdateService, is_beta_version, is_install_folder, normalize_channel, warmup_install
+from desktop.updates import (CHANNELS, STAGING_DIR_NAME, UpdateService, is_beta_version,
+                             is_install_folder, normalize_channel, warmup_install)
 from desktop.update_scheduler import start_periodic_updates
 
 
@@ -339,11 +340,19 @@ class DesktopAPI(PortableSyncMixin, AutostartMixin):
                 archive, root, folder=self.updates.installed_folder(release_id),
                 progress=lambda n, total: self.update_state.update(
                     message=f"正在解压更新：{n / 1048576:.1f} / {total / 1048576:.1f} MB"))
+            sha = archive.with_suffix(".sha256")
+            if sha.is_file():
+                digest = sha.read_text(encoding="utf-8").strip().split()[0]
+                extracted.with_name(extracted.name + ".sha256").write_text(
+                    f"{digest}  {extracted.name}\n", encoding="ascii")
             self.update_file = extracted
             self.update_name = extracted.name
             self.update_state.update(message="正在预热新版本…")
             warmup_install(extracted)
-            self.update_state.update(busy=False, ready=True, message="校验通过，点击重启安装")
+            self.update_state.update(busy=False, ready=True, message="校验通过，正在安装并重启")
+            applied = self.apply_update()
+            if applied.get("error"):
+                self.update_state.update(ready=False, message=applied["error"])
         except Exception as exc:
             self.update_state.update(busy=False, ready=False, message=str(exc))
             logging.exception("Update download failed")
@@ -356,11 +365,14 @@ class DesktopAPI(PortableSyncMixin, AutostartMixin):
         old = Path(sys.executable).resolve()
         source = Path(self.update_file).resolve()
         root = old.parent.parent if is_install_folder(old.parent.name) else old.parent
-        if not source.is_file() or source.parent.parent != root:
+        target = root / source.name
+        if not source.is_file() or source.parent != (root / STAGING_DIR_NAME).resolve():
             return {"error": "更新包已失效，请重新下载"}
+        sha = source.with_name(source.name + ".sha256")
         try:
-            updater.spawn_apply(self.base, source, source,
-                                old=old if source != old else None)
+            updater.spawn_apply(self.base, source, target,
+                                old=old if old != target.resolve() else None,
+                                sha_source=sha if sha.is_file() else None)
         except Exception as exc:
             return {"error": f"无法安装更新：{exc}"}
         self.update_state.update(busy=True, message="正在重启并应用更新…")

@@ -43,7 +43,7 @@
     "anthropic_adapter.py": 625,
     "converter.py": 1714,
     "desensitize.py": 593,
-    "desktop/app.py": 813,
+    "desktop/app.py": 824,
     "main.py": 851,
     "responses_adapter.py": 814,
     "responses_projection.py": 736,
@@ -57,6 +57,6 @@
     "wb_envcheck.py": 436,
     "wb_install.py": 1034,
     "desktop/updates.py": 378,
-    "tests/test_updater.py": 315
+    "tests/test_updater.py": 322
   }
 }

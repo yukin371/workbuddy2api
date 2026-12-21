@@ -15,6 +15,17 @@ $oldSha = "$oldPath.sha256"
 $oldShaBackup = "$oldSha.previous"
 $targetSha = "$target.sha256"
 $shaSource = $env:WB_UPDATE_SHA_SOURCE
+$sourceDir = if ($source) { Split-Path -Parent $source } else { '' }
+$targetDir = Split-Path -Parent $target
+$internalDir = Join-Path $targetDir '_internal'
+$internalPrev = Join-Path $targetDir '_internal.previous'
+$stagedInternal = if ($sourceDir) { Join-Path $sourceDir '_internal' } else { '' }
+# Flat install: exe + one shared _internal directly in the install dir. The
+# next release is staged in _update; after the old client exits we swap
+# _internal atomically instead of keeping a folder per version.
+$bundleSwap = [bool]($sourceDir -and ($sourceDir -ne $targetDir) -and
+    (Test-Path -LiteralPath $stagedInternal -PathType Container))
+$hadInternalSwapped = $false
 $taskLog = $env:WB_UPDATE_LOG
 $verify = $env:WB_UPDATE_VERIFY
 $resultFile = $env:WB_UPDATE_RESULT
@@ -270,7 +281,26 @@ try {
         $oldProc = Get-Process -Id $pidToWait -ErrorAction SilentlyContinue
         if ($oldProc -and -not $oldProc.WaitForExit(60000)) { throw '等待旧进程退出超时，已取消更新。' }
     }
-    if (-not $inPlace) {
+    if ($bundleSwap) {
+        if (Test-Path -LiteralPath $internalPrev) { [void](Remove-TreeWithRetry $internalPrev) }
+        if (($oldPath -eq $target) -and $hadOld) {
+            [void](Remove-WithRetry $backup)
+            if (-not (Copy-WithRetry $oldPath $backup)) { throw '无法备份当前版本，已取消更新。' }
+            if ($hadOldSha) { [void](Copy-WithRetry $oldSha $oldShaBackup) }
+        }
+        if (Test-Path -LiteralPath $internalDir) {
+            if (-not (Move-WithRetry $internalDir $internalPrev)) { throw '无法备份当前依赖目录，已取消更新。' }
+            $hadInternalSwapped = $true
+        }
+        if (-not (Move-WithRetry $stagedInternal $internalDir)) { throw '无法写入新版本依赖目录，已取消更新。' }
+        if (-not (Copy-WithRetry $source "$target.new")) { throw '无法写入新版本文件，已保留当前版本。' }
+        if (-not (Move-WithRetry "$target.new" $target)) {
+            [void](Remove-WithRetry "$target.new")
+            throw '无法替换 EXE，已保留当前版本。'
+        }
+        $replaced = $true
+        if ($shaSource -and (Test-Path -LiteralPath $shaSource)) { [void](Copy-WithRetry $shaSource $targetSha) }
+    } elseif (-not $inPlace) {
         if ($hadOld) {
             if (-not (Copy-WithRetry $oldPath $backup)) { throw '无法备份当前版本，已取消更新。' }
             if ($hadOldSha) { [void](Copy-WithRetry $oldSha $oldShaBackup) }
@@ -291,7 +321,21 @@ try {
     if ($newPid -le 0) { throw '未取得新版本进程号' }
     $state = Wait-Child $newPid $waitSeconds
     if ($state -and $state.ok -eq $true) {
-        if (-not $sameFile -and $hadOld) {
+        if ($bundleSwap) {
+            if ($hadOld -and ($oldPath -ne $target)) {
+                [void](Remove-WithRetry $oldPath)
+                if ($hadOldSha) { [void](Remove-WithRetry $oldSha) }
+                if ($oldFolder -and ($oldFolder -ne $targetDir) -and (Test-InstallFolder $oldFolder)) {
+                    if (-not (Remove-TreeWithRetry $oldFolder)) { Write-Log '旧版本目录清理失败（可稍后手动删除）' }
+                }
+            }
+            [void](Remove-WithRetry $backup)
+            [void](Remove-WithRetry $oldShaBackup)
+            if (-not (Remove-TreeWithRetry $internalPrev)) { Write-Log '旧依赖目录清理失败（可稍后手动删除）' }
+            if (($sourceDir -ne $targetDir) -and ((Split-Path -Leaf $sourceDir) -eq '_update')) {
+                [void](Remove-TreeWithRetry $sourceDir)
+            }
+        } elseif (-not $sameFile -and $hadOld) {
             $newFolder = Split-Path -Parent $target
             if ($inPlace -and (Test-InstallFolder $oldFolder) -and ($oldFolder -ne $newFolder)) {
                 if (-not (Remove-TreeWithRetry $oldFolder)) { Write-Log '旧版本目录清理失败（可稍后手动删除）' }
@@ -311,10 +355,27 @@ try {
 } catch {
     $message = $_.Exception.Message
     Write-Log "更新失败：$message"
-    if ($replaced -or $inPlace) {
+    if ($replaced -or $inPlace -or $bundleSwap -or $hadInternalSwapped) {
         if ($newPid -gt 0) { Stop-Tree $newPid }
         Start-Sleep -Milliseconds 800
-        if ($inPlace) {
+        if ($bundleSwap -or $hadInternalSwapped) {
+            [void](Remove-WithRetry $target)
+            [void](Remove-WithRetry $targetSha)
+            if (Test-Path -LiteralPath $internalDir) { [void](Remove-TreeWithRetry $internalDir) }
+            if ($hadInternalSwapped -and (Test-Path -LiteralPath $internalPrev)) {
+                if (-not (Move-WithRetry $internalPrev $internalDir)) { Write-Log '旧依赖目录恢复失败' }
+            }
+            if (($oldPath -eq $target) -and $hadOld -and (Test-Path -LiteralPath $backup)) {
+                [void](Remove-WithRetry $target)
+                if (-not (Copy-WithRetry $backup $oldPath)) { Write-Log '旧版本文件恢复失败' }
+                if ($hadOldSha) { [void](Copy-WithRetry $oldShaBackup $oldSha) }
+                [void](Remove-WithRetry $backup)
+                [void](Remove-WithRetry $oldShaBackup)
+            }
+            if (($sourceDir -ne $targetDir) -and ((Split-Path -Leaf $sourceDir) -eq '_update')) {
+                [void](Remove-TreeWithRetry $sourceDir)
+            }
+        } elseif ($inPlace) {
             # onedir：旧目录从未改动，只清理刚解压的新版本目录
             $newFolder = Split-Path -Parent $target
             if ((Test-InstallFolder $newFolder) -and ($newFolder -ne $oldFolder)) {

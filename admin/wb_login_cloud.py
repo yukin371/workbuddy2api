@@ -50,12 +50,14 @@ def _auth_headers(headers_fn, credential: dict, host: str, extra: dict | None = 
 
 
 def login_enterprise(client, state: str, host: str, headers_fn,
-                     platform: str = "workbuddy") -> dict:
-    """POST `/console/login/enterprise?state=` 绑定个人/企业上下文。
+                     platform: str = "workbuddy",
+                     enterprise_id: str = "personal") -> dict:
+    """POST `/console/login/enterprise/{id}?state=` 绑定个人/企业上下文。
 
-    官方 Web 登录在换取 plugin token 前必做这一步（无 enterpriseId 即个人版）。
-    缺少时 `/v2/plugin/auth/token` 发的是 `token_source=oneid_login` 令牌，
-    新账号接口会报 `10000 enterprise not found`；完成本步后令牌带企业上下文。
+    官方 Web 登录在换取 plugin token 前必做这一步，且路径带上目标企业 id：
+    个人版账号在账号列表中的 enterpriseId 就是字面量 `personal`
+    （不是空串）；缺少或传空只会得到 `token_source=oneid_login` 令牌，
+    新账号接口报 `10000 enterprise not found`。
     """
     extra = {"X-Domain": urllib.parse.urlparse(host).netloc,
              "X-Product-Code": platform}
@@ -66,8 +68,9 @@ def login_enterprise(client, state: str, host: str, headers_fn,
             extra["X-Device-Token"] = token
     except Exception:
         pass
+    path = LOGIN_ENTERPRISE_PATH + (f"/{enterprise_id}" if enterprise_id else "")
     try:
-        r = client.post(host + LOGIN_ENTERPRISE_PATH,
+        r = client.post(host + path,
                         params={"state": state}, headers=headers_fn(extra),
                         follow_redirects=True)
     except Exception as exc:
@@ -83,7 +86,7 @@ def login_enterprise(client, state: str, host: str, headers_fn,
                     r.status_code, r.text[:200])
         return {"ok": False, "status": r.status_code, "code": code,
                 "message": msg, "body": obj or None}
-    return switch_login_account(client, host, headers_fn)
+    return switch_login_account(client, host, headers_fn, enterprise_id=enterprise_id)
 
 
 def switch_login_account(client, host: str, headers_fn,
