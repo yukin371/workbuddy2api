@@ -3,11 +3,40 @@
  * 应用户手机号 + 验证码，由**服务端**完成整条 auth 授权并把凭证直接入库。
  * 全程不需要安装 WorkBuddy 客户端，手机浏览器也能走完。
  */
-let _plSid = "", _plTimer = null, _plCountdown = 0, _plBusy = false, _plRetryUntil = 0, _plRestoring = false;
+let _plSid = "", _plTimer = null, _plCountdown = 0, _plBusy = false, _plRetryUntil = 0, _plRestoring = false, _plMobile = "";
 function plSave() {
-  WBPhone.save('wb_admin_phone', {sid:_plSid, mobile:$('#plMobile')?.value || '',
+  WBPhone.save('wb_admin_phone', {sid:_plSid,
     country:$('#plCountry')?.value || '86', retryUntil:_plRetryUntil,
     codeSent:!$('#plStep2')?.classList.contains('hidden')});
+}
+function plRenderPresets(){
+  const box = $('#plPresets'); if(!box) return;
+  const list = (WBPhone.history?.() || []).slice(0, 5);
+  box.replaceChildren();
+  if(!list.length){ box.hidden = true; return; }
+  const label = document.createElement('span');
+  label.className = 'text-xs text-slate-400 self-center'; label.textContent = '最近使用';
+  box.append(label);
+  list.forEach(item => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'px-2 py-1 rounded-full border text-xs font-mono';
+    btn.title = '填入此手机号';
+    btn.textContent = (item.country === '86' ? '' : '+' + item.country + ' ') + WBPhone.mask(item.country, item.number);
+    btn.addEventListener('click', () => {
+      const sel = $('#plCountry'), inp = $('#plMobile');
+      sel.value = ['86','852','853'].includes(item.country) ? item.country : '86';
+      WBPhone.syncRegion(sel);
+      inp.value = item.number; _plMobile = item.number;
+      inp.dispatchEvent(new Event('input', {bubbles:true})); inp.focus();
+    });
+    box.append(btn);
+  });
+  const clear = document.createElement('button');
+  clear.type = 'button'; clear.className = 'text-xs text-slate-400 underline underline-offset-2 self-center';
+  clear.textContent = '清除记录';
+  clear.onclick = () => { WBPhone.clearHistory?.(); plRenderPresets(); };
+  box.append(clear); box.hidden = false;
 }
 
 let _plAccountId = null;
@@ -34,8 +63,9 @@ async function openPhoneLogin(accountId = null){
           <option value="86">+86 中国大陆</option><option value="852">+852 中国香港</option><option value="853">+853 中国澳门</option>
         </select>
         <input id="plMobile" type="tel" inputmode="numeric" maxlength="11" placeholder="11 位手机号"
-               oninput="plSave()" class="flex-1 min-w-0 border rounded-lg px-3 py-2 text-sm font-mono" />
+               oninput="_plMobile=this.value.replace(/\\D/g,'');plSave()" class="flex-1 min-w-0 border rounded-lg px-3 py-2 text-sm font-mono" />
       </div>
+      <div id="plPresets" class="flex flex-wrap gap-2 mt-2" hidden></div>
       <div class="flex justify-end gap-2 mt-4">
         <button onclick="closeModal()" class="px-3 py-1.5 rounded-lg border text-sm">取消</button>
         <button id="plSendBtn" onclick="plSend()" class="px-3 py-1.5 rounded-lg btn-primary">获取验证码</button>
@@ -68,10 +98,11 @@ async function openPhoneLogin(accountId = null){
       <span>在浏览器完成授权后自动加入账号池</span>
     </div>`, "max-w-md");
   $('#modal').dataset.closeOnly = '1';
-  $('#plMobile').value = saved.mobile || '';
+  _plMobile = '';
   $('#plCountry').value = ['86','852','853'].includes(saved.country) ? saved.country : '86';
   WBPhone.mountRegion($('#plCountry'), $('#plMobile'));
   $('#plMobile').maxLength = $('#plCountry').value === '86' ? 11 : 8;
+  plRenderPresets();
   _plRetryUntil = saved.retryUntil || 0;
   _plRestoring = !!_plSid;
   plStartCountdown(Math.max(0, Math.ceil((_plRetryUntil-Date.now())/1000)));
@@ -81,10 +112,10 @@ async function openPhoneLogin(accountId = null){
       if (!response.ok) throw new Error('无法恢复登录会话');
       const state = await response.json();
       if (state.alive && !state.consumed && state.code_sent) {
-        $('#plMobile').value = state.mobile; $('#plCountry').value = state.country_code;
+        _plMobile = state.mobile; $('#plMobile').value = ''; $('#plCountry').value = state.country_code;
         WBPhone.syncRegion($('#plCountry'));
         $('#plStep1').classList.add('hidden'); $('#plStep2').classList.remove('hidden');
-        $('#plHint').textContent = '验证码已发送至 +' + state.country_code + ' ' + state.mobile;
+        $('#plHint').textContent = '验证码已发送至 +' + state.country_code + ' ' + WBPhone.mask(state.country_code, state.mobile);
         plStartCountdown(Math.max(state.retry_after || 0, Math.ceil((_plRetryUntil-Date.now())/1000)));
       } else if (!state.alive || state.consumed) { _plSid = ''; WBPhone.clear('wb_admin_phone'); }
     } catch (e) { toast(e.message, 'err'); }
@@ -144,7 +175,7 @@ function plStartCountdown(sec){
 
 async function plSend(){
   if (_plBusy || _plRestoring || Date.now() < _plRetryUntil) return;
-  const mobile = ($("#plMobile").value || "").replace(/\D/g, "");
+  const mobile = ($("#plMobile").value || _plMobile || "").replace(/\D/g, "");
   const country_code = $('#plCountry').value;
   if(!WBPhone.valid(country_code, mobile)){ toast("请输入所选地区的有效手机号", "err"); return; }
   _plBusy = true;
@@ -166,9 +197,10 @@ async function plSend(){
       plStartCountdown(Number(r.headers.get('Retry-After')) || 60);
       return;
     }
+    _plMobile = mobile; $("#plMobile").value = "";
     $("#plStep1").classList.add("hidden"); window.WBPhone?.closeSuggest?.();
     $("#plStep2").classList.remove("hidden");
-    $("#plHint").textContent = "验证码已发送至 +" + country_code + ' ' + mobile + "，请查看短信";
+    $("#plHint").textContent = "验证码已发送至 +" + country_code + ' ' + WBPhone.mask(country_code, mobile) + "，请查看短信";
     plStartCountdown(data.retry_after || 60);
     setTimeout(() => { const el = $("#plCode"); if(el) el.focus(); }, 60);
   } catch(e){
@@ -193,7 +225,7 @@ async function plVerify(){
     const { ok, data } = await safeJson(r);
     if(ok){
       $('#plStep2').classList.add('hidden'); $('#plStep3').classList.remove('hidden');
-      _plSid = ''; WBPhone.clear('wb_admin_phone');
+      _plSid = ''; _plMobile = ''; WBPhone.clear('wb_admin_phone');
       // 上游验证结果一并展示：既证明凭证真实可用，也让「积分/账号名」
       // 直接来自腾讯侧的事实（而不是凭证里那个可能被改过的 account 字段）
       const ck = data.check || {};

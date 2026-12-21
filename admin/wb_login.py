@@ -526,9 +526,10 @@ def _envelope_data(obj: dict, step: str) -> dict:
 
 
 def start_login() -> PhoneLoginSession:
-    """第 1-5 步：建会話、拿设备 state、把 Keycloak/OneID 授权链铺到 OneID 首页。
+    """第 1 步：建会话并拿设备授权 state（新版 auth-v2 signin 流程）。
 
-    返回的会话已经可以直接发短信，因此这一步对用户是「瞬时」的。
+    官方 5.13+ 的 `/login` 页面已改用 `/auth-v2/realms/copilot/signin/*`；
+    旧 Keycloak console 链路得到的令牌没有企业上下文，账号接口全部 403。
     """
     sess = _new_session()
     try:
@@ -542,48 +543,6 @@ def start_login() -> PhoneLoginSession:
         sess.plugin_auth_url = str(data.get("authUrl") or "")
         if not sess.plugin_state:
             raise WbLoginError("上游未返回设备授权 state", step="auth_state")
-
-        # 2) /console/auth/login → Keycloak（同时下发 console 会话 Cookie）
-        r = sess.client.get(
-            f"{HOST}/console/auth/login",
-            params={"platform": "workbuddy", "state": sess.plugin_state,
-                    "domain": urllib.parse.urlparse(HOST).netloc},
-            headers=sess._headers({"X-Domain": urllib.parse.urlparse(HOST).netloc}))
-        kc = r.headers.get("location")
-        if not kc:
-            raise WbLoginError("未能取得 Keycloak 授权地址", step="console_auth_login",
-                               upstream=r.text[:200])
-        sess.kc_url = urllib.parse.urljoin(HOST, kc)
-
-        # 3) Keycloak 登录页：HTML 里内嵌 broker/oneid/login（服务端渲染，无需 JS）
-        r = sess.client.get(sess.kc_url,
-                            headers=sess._headers({"Accept": "text/html,*/*"}))
-        m = re.search(r'data-idp="oneid"[^>]*href="([^"]+)"', r.text)
-        if not m:
-            raise WbLoginError("登录页未提供 OneID 入口（上游可能已调整页面）",
-                               step="keycloak_page")
-        sess.broker_url = urllib.parse.urljoin(HOST, m.group(1).replace("&amp;", "&"))
-
-        # 4) broker/oneid/login → OneID /v1/authorize
-        r = sess.client.get(sess.broker_url,
-                            headers=sess._headers({"Accept": "text/html,*/*"},
-                                                  referer=sess.kc_url))
-        authorize = r.headers.get("location")
-        if not authorize:
-            raise WbLoginError("OneID 未返回授权地址", step="broker_login",
-                               upstream=r.text[:200])
-        q = urllib.parse.parse_qs(urllib.parse.urlparse(authorize).query)
-        sess.oneid_state = (q.get("state") or [""])[0]
-        if not sess.oneid_state:
-            raise WbLoginError("OneID 授权地址缺少 state", step="broker_login")
-
-        # 5) 走一趟 OneID 首页，建立 OneID 侧会话
-        r = sess.client.get(authorize,
-                            headers=sess._headers({"Accept": "text/html,*/*"}))
-        # 这一步失败也不致命（有的账号 OneID 已有会话），后面发码会再校验。
-        if r.status_code >= 400:
-            _logger.warning("OneID authorize 预访问返回 %s", r.status_code)
-
     except WbLoginError:
         sess.close()
         raise
@@ -674,90 +633,60 @@ def _send_sms_locked(sess: PhoneLoginSession, mobile: str, country_code: str) ->
     return {"expires_in": int(obj.get("expires_in") or obj.get("expire") or 60)}
 
 
-def _exchange_code_for_session(sess: PhoneLoginSession, code: str) -> None:
-    """第 9-10 步：把 OneID 授权 code 交给 Keycloak broker，落到 console 会话。
+def _signin_payload(resp, step: str) -> dict:
+    obj = _upstream_json(resp)
+    if isinstance(obj.get("data"), dict) and "status" not in obj:
+        obj = obj["data"]
+    if resp.status_code >= 400 or obj.get("error"):
+        desc = obj.get("error_description") or obj.get("error") or obj.get("msg") or f"HTTP {resp.status_code}"
+        raise WbLoginError(f"新版登录失败：{desc}", step=step, upstream=obj)
+    return obj
 
-    成功后 cookie jar 里会出现 KEYCLOAK_SESSION/KEYCLOAK_IDENTITY ——
-    这是后面 `/console/auth/login` 能认人的前提。
+
+def _exchange_signin_tokens(sess: PhoneLoginSession, code: str) -> dict:
+    """新版 auth-v2 signin 流程：phone/login → oneid/exchange → finalize 换令牌。
+
+    官方 5.13+ 登录页已不再走旧 Keycloak console 链路：旧链路换到的令牌缺少
+    企业/个人账号上下文（token_source=oneid_login），新版账号接口全部 10000。
     """
-    endpoint = (f"{HOST}/auth/realms/copilot/broker/oneid/endpoint"
-                f"?code={urllib.parse.quote(code)}"
-                f"&state={urllib.parse.quote(sess.oneid_state)}")
-    for attempt in range(3):
-        try:
-            resp = sess._follow(endpoint, referer=sess.kc_url)
-        except Exception as exc:
-            if attempt == 2:
-                raise WbLoginError(f"访问上游登录回调失败：{exc}", step="broker_endpoint") from None
-            resp = None
-        # 会话建立的判据是 cookie，而不是某个响应体。
-        names = {c.name for c in sess.client.cookies.jar}
-        if resp is not None and {"KEYCLOAK_SESSION", "KEYCLOAK_IDENTITY"} & names:
-            _logger.info("wb_login: console 会话已建立 sid=%s cookies=%s", sess.sid[:8], sorted(names))
-            return
-        if resp is None or resp.status_code not in (502, 503, 504) or attempt == 2:
-            break
-        _logger.warning("wb_login: 登录回调 %s 暂时不可用，重试 %d/2 sid=%s",
-                        resp.status_code, attempt + 1, sess.sid[:8])
-        time.sleep(0.8 * (attempt + 1))
-    if resp is None:
-        raise WbLoginError("OneID 回调未返回结果", step="broker_endpoint")
-    if resp.status_code in (502, 503, 504):
-        raise WbLoginError(f"上游登录回调暂时不可用（HTTP {resp.status_code}），请重新获取验证码后再试",
-                           step="broker_endpoint", reason="upstream_unavailable", upstream=resp.text[:200])
-    raise WbLoginError("未能建立登录会话（上游可能拒绝了本次授权）",
-                       step="broker_endpoint", upstream=resp.text[:200])
-
-
-def _bind_device_state(sess: PhoneLoginSession) -> None:
-    """让 console 会话认领设备 state（否则 plugin token 缺少账号上下文）。
-
-    必须像官方网页的 XHR（axios）一样拿到 JSON；用浏览器导航式请求会被
-    302 甩回 `/login/` 页面，看起来“成功”但实际没有绑定设备。
-    """
-    domain = urllib.parse.urlparse(HOST).netloc
+    redirect = f"{HOST}/login/signin-callback?platform=workbuddy"
     r = sess.client.get(
-        f"{HOST}/console/auth/login",
-        params={"platform": "workbuddy", "state": sess.plugin_state, "domain": domain},
-        headers=sess._headers({"X-Domain": domain}))
-    try:
-        obj = r.json()
-    except Exception:
-        obj = None
-    if (r.status_code != 200 or not isinstance(obj, dict)
-            or obj.get("code") not in (0, None)):
-        _logger.warning("wb_login: 绑定设备 state 失败 status=%s location=%s body=%s",
-                        r.status_code, r.headers.get("location"), r.text[:200])
-        raise WbLoginError(
-            f"绑定登录设备失败（HTTP {r.status_code} {r.headers.get('location') or ''}）".strip(),
-            step="bind_state", upstream=obj or r.text[:200])
-    _logger.info("wb_login: 设备 state 已绑定 status=%s code=%s", r.status_code, obj.get("code"))
-
-
-def _login_enterprise(sess: PhoneLoginSession) -> None:
-    """绑定个人/企业上下文；缺失会得到 oneid_login 令牌并导致账号接口 10000。"""
-    from admin import wb_login_cloud as cloud
-    res = cloud.login_enterprise(sess.client, sess.plugin_state, HOST, sess._headers)
-    if not res.get("ok"):
-        raise WbLoginError(
-            f"绑定账号上下文失败：{res.get('message') or res.get('status')}",
-            step="login_enterprise", upstream=res.get("body"))
-
-
-def _fetch_credential(sess: PhoneLoginSession) -> dict:
-    """第 11 步：换取客户端凭证（这就是最终要入池的东西）。"""
+        f"{HOST}/auth-v2/realms/copilot/signin/phone/login",
+        params={"platform": "web", "redirect_uri": redirect, "state": sess.plugin_state},
+        headers=sess._headers({"Accept": "application/json"}))
+    start = _signin_payload(r, "signin_start")
+    session = str(start.get("session_state") or "")
+    if not session:
+        raise WbLoginError("新版登录未返回 session_state", step="signin_start", upstream=start)
     r = sess.client.get(
-        f"{HOST}/v2/plugin/auth/token", params={"state": sess.plugin_state},
-        headers=sess._headers({"X-No-Authorization": "true"}))
-    obj = _upstream_json(r)
-    if obj.get("code") != 0:
-        raise WbLoginError(
-            f"换取凭证失败：{obj.get('msg') or obj.get('code')}",
-            step="auth_token", upstream=obj)
-    data = obj.get("data")
-    if not isinstance(data, dict) or not data.get("accessToken"):
-        raise WbLoginError("上游未返回 accessToken", step="auth_token", upstream=obj)
-    return data
+        f"{HOST}/auth-v2/realms/copilot/signin/oneid/exchange",
+        params={"session_state": session, "code": code},
+        headers=sess._headers({"Accept": "application/json"}))
+    ex = _signin_payload(r, "signin_exchange")
+    ticket = str(ex.get("ticket") or "")
+    if ex.get("status") not in (None, "", "ready_to_login") or not ticket:
+        raise WbLoginError(f"OneID 授权码换取登录票据失败：{ex.get('status') or '缺少 ticket'}",
+                           step="signin_exchange", upstream=ex)
+    r = sess.client.get(
+        f"{HOST}/auth-v2/realms/copilot/signin/finalize",
+        params={"ticket": ticket, "response_type": "token",
+                "session_state": session, "require_seat": "true"},
+        headers=sess._headers({"Accept": "application/json"}))
+    fin = _signin_payload(r, "signin_finalize")
+    access, refresh = str(fin.get("access_token") or ""), str(fin.get("refresh_token") or "")
+    if not access or not refresh:
+        raise WbLoginError(f"新版登录未返回完整令牌（{fin.get('status') or 'missing token'}）",
+                           step="signin_finalize", upstream=fin)
+    enterprise = str(fin.get("enterprise_id") or "")
+    return {
+        "accessToken": access, "refreshToken": refresh,
+        "expiresIn": int(fin.get("expires_in") or 0),
+        "refreshExpiresIn": int(fin.get("refresh_expires_in") or 0),
+        "tokenType": str(fin.get("token_type") or "Bearer"),
+        "domain": str(fin.get("domain") or urllib.parse.urlparse(HOST).netloc),
+        "enterpriseId": "" if enterprise == "personal" else enterprise,
+        "sessionState": session,
+    }
 
 
 def _prepare_account(sess: PhoneLoginSession, cred: dict) -> dict:
@@ -839,13 +768,8 @@ def _verify_sms_locked(sess: PhoneLoginSession, code: str) -> dict:
         raise WbLoginError(e.message, step=e.step, reason=e.reason,
                            upstream=e.upstream) from None
 
-    # 9-10) 用 code 完成 broker 登录并绑定设备 state
-    _exchange_code_for_session(sess, oneid_code)
-    _bind_device_state(sess)
-    _login_enterprise(sess)
-
-    # 11) 换取凭证
-    cred = _fetch_credential(sess)
+    # 9) OneID 授权码走新版 signin 流程换令牌（含企业/个人账号上下文）
+    cred = _exchange_signin_tokens(sess, oneid_code)
     account = _prepare_account(sess, cred)
 
     built = build_credential_json(cred, account)

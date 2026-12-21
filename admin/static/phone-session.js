@@ -27,6 +27,16 @@ window.WBPhone = (() => {
       localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 10)));
     } catch (_) {}
   }
+  function mask(country, number) {
+    const n = String(number || '').replace(/\D/g, '');
+    if (!n) return '';
+    const keep = (country === '86' ? 4 : 2);
+    return n.length > keep + 2 ? n.slice(0, n.length - keep - 2) + '****' + n.slice(-keep)
+      : n.slice(0, 1) + '****' + n.slice(-1);
+  }
+  function clearHistory() {
+    try { localStorage.removeItem(HISTORY_KEY); } catch (_) {}
+  }
   let active = null;
   function closeRegion() {
     if (!active) return;
@@ -83,7 +93,7 @@ window.WBPhone = (() => {
         const btn = document.createElement('button');
         btn.type = 'button'; btn.className = 'wb-phone-option'; btn.tabIndex = -1;
         btn.setAttribute('role', 'option'); btn.setAttribute('aria-selected', 'false');
-        const number = document.createElement('span'); number.textContent = item.number;
+        const number = document.createElement('span'); number.textContent = mask(item.country, item.number);
         const code = document.createElement('span'); code.className = 'wb-phone-code';
         code.textContent = '+' + (item.country || '86');
         btn.append(number, code);
@@ -186,5 +196,6 @@ window.WBPhone = (() => {
     root.append(trigger, menu); select.addEventListener('change', render);
     select._wbRegion = {render}; render(); mountSuggest(select, input);
   }
-  return {read, save, clear, valid, mountRegion, syncRegion, closeRegion, closeSuggest, history: readHistory};
+  return {read, save, clear, valid, mountRegion, syncRegion, closeRegion, closeSuggest,
+          history: readHistory, mask, clearHistory};
 })();
