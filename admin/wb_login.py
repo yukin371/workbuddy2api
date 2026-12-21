@@ -533,11 +533,20 @@ def start_login() -> PhoneLoginSession:
     """
     sess = _new_session()
     try:
-        # 1) 设备授权 state
+        # 1) 设备授权 state（带官方登录设备头，绑定本机 device_id）
+        from admin import wb_login_cloud as cloud
+        dev_headers = cloud.login_device_headers()
+        try:
+            from admin.turing_token import get_device_token
+            tok = get_device_token()
+            if tok:
+                dev_headers["X-Device-Token"] = tok
+        except Exception:
+            pass
         r = sess.client.post(
             f"{HOST}/v2/plugin/auth/state?platform=workbuddy", json={},
             headers=sess._headers({"Content-Type": "application/json",
-                                   "X-Requested-With": "XMLHttpRequest"}))
+                                   "X-Requested-With": "XMLHttpRequest", **dev_headers}))
         data = _envelope_data(_upstream_json(r), "auth_state")
         sess.plugin_state = str(data.get("state") or "")
         sess.plugin_auth_url = str(data.get("authUrl") or "")
@@ -644,16 +653,19 @@ def _signin_payload(resp, step: str) -> dict:
 
 
 def _exchange_signin_tokens(sess: PhoneLoginSession, code: str) -> dict:
-    """新版 auth-v2 signin 流程：phone/login → oneid/exchange → finalize 换令牌。
+    """新版 auth-v2 signin（切号）流程：switch/login → oneid/exchange → finalize。
 
-    官方 5.13+ 登录页已不再走旧 Keycloak console 链路：旧链路换到的令牌缺少
-    企业/个人账号上下文（token_source=oneid_login），新版账号接口全部 10000。
+    不能走网页登录页的 `signin/phone/login`：那条会签发
+    `token_source=oneid_login`、`terminal_type=web/app` 的「网页未选账号」
+    令牌，用于桌面数据面时会被官方判定异常并整组吊销。官方桌面端用的是
+    `signin/switch/login?platform=app`，finalize 直接发 `enterprise_switch`
+    桌面会话令牌。
     """
-    redirect = f"{HOST}/login/signin-callback?platform=workbuddy"
+    from admin import wb_login_cloud as cloud
     r = sess.client.get(
-        f"{HOST}/auth-v2/realms/copilot/signin/phone/login",
-        params={"platform": "app", "redirect_uri": redirect, "state": sess.plugin_state},
-        headers=sess._headers({"Accept": "application/json"}))
+        f"{HOST}/auth-v2/realms/copilot/signin/switch/login",
+        params={"platform": "app"},
+        headers=sess._headers({"Accept": "application/json", **cloud.login_device_headers()}))
     start = _signin_payload(r, "signin_start")
     session = str(start.get("session_state") or "")
     if not session:
@@ -768,27 +780,33 @@ def _verify_sms_locked(sess: PhoneLoginSession, code: str) -> dict:
         raise WbLoginError(e.message, step=e.step, reason=e.reason,
                            upstream=e.upstream) from None
 
-    # 9) OneID 授权码走新版 signin 流程换令牌（含企业/个人账号上下文）
+    # 9) OneID 授权码走新版 signin 切号流程换桌面会话令牌
     cred = _exchange_signin_tokens(sess, oneid_code)
     account = _prepare_account(sess, cred)
-    # 9b) 官方桌面端选账号后的 commit：把网页端「未选账号」令牌升级为
-    #     `token_source=enterprise_switch` 的正式会话；不升级会被风控吊销。
-    from admin import wb_login_cloud as cloud
-    switched = cloud.switch_commit_account(sess.client, cred, account, HOST, sess._headers)
-    if switched.get("ok"):
-        merged = dict(cred)
-        merged.update(switched["tokens"])
-        merged["sessionState"] = cred.get("sessionState", "")
-        if cred.get("scope"):
-            merged["scope"] = cred["scope"]
-        cred = merged
-        claims = _decode_jwt_payload(cred.get("accessToken", "")) or {}
-        _logger.info("wb_login: 正式令牌 token_source=%s terminal_type=%s login_method=%s",
-                     claims.get("token_source"), claims.get("terminal_type"),
-                     claims.get("login_method"))
-    else:
-        _logger.warning("wb_login: 账号会话切换失败（仍用原始令牌）：%s",
-                        switched.get("message") or switched.get("status"))
+    claims = _decode_jwt_payload(cred.get("accessToken", "")) or {}
+    _logger.info("wb_login: 登录令牌 token_source=%s terminal_type=%s login_method=%s device_id=%s",
+                 claims.get("token_source"), claims.get("terminal_type"),
+                 claims.get("login_method"), str(claims.get("device_id") or "")[:8])
+    if claims.get("token_source") != "enterprise_switch":
+        # 兜底：若上游仍发 oneid_login，用选账号 commit 升级（body 不带
+        # session_state——官方 switchTo 传的是 uid/enterpriseId/isTencent，
+        # 带错的 session_state 会被当成 no-op 原样发回旧令牌）。
+        from admin import wb_login_cloud as cloud
+        switched = cloud.switch_commit_account(sess.client, cred, account, HOST, sess._headers)
+        if switched.get("ok"):
+            merged = dict(cred)
+            merged.update(switched["tokens"])
+            merged["sessionState"] = cred.get("sessionState", "")
+            if cred.get("scope"):
+                merged["scope"] = cred["scope"]
+            cred = merged
+            claims = _decode_jwt_payload(cred.get("accessToken", "")) or {}
+            _logger.info("wb_login: commit 后令牌 token_source=%s terminal_type=%s login_method=%s",
+                         claims.get("token_source"), claims.get("terminal_type"),
+                         claims.get("login_method"))
+        else:
+            _logger.warning("wb_login: 账号会话切换失败（仍用原始令牌）：%s",
+                            switched.get("message") or switched.get("status"))
 
     built = build_credential_json(cred, account)
     check = validate_credential(built)

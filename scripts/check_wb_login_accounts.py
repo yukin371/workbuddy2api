@@ -138,7 +138,7 @@ class SigninFlowTests(unittest.TestCase):
             def get(self, url, **kw):
                 path = "/" + url.split("://", 1)[1].split("/", 1)[1]
                 calls.append((path, kw.get("params")))
-                if path.endswith("/signin/phone/login"):
+                if path.endswith("/signin/switch/login"):
                     return FakeResponse({"session_state": "ss-1", "request_id": "r1"})
                 if path.endswith("/signin/oneid/exchange"):
                     return FakeResponse({"status": "ready_to_login", "ticket": "tk-1"})
@@ -158,14 +158,11 @@ class SigninFlowTests(unittest.TestCase):
         self.assertEqual(cred["enterpriseId"], "")
         self.assertEqual(cred["sessionState"], "ss-1")
         self.assertEqual([c[0] for c in calls], [
-            "/auth-v2/realms/copilot/signin/phone/login",
+            "/auth-v2/realms/copilot/signin/switch/login",
             "/auth-v2/realms/copilot/signin/oneid/exchange",
             "/auth-v2/realms/copilot/signin/finalize",
         ])
-        self.assertEqual(calls[0][1], {
-            "platform": "app",
-            "redirect_uri": "https://www.workbuddy.cn/login/signin-callback?platform=workbuddy",
-            "state": "st-1"})
+        self.assertEqual(calls[0][1], {"platform": "app"})
         self.assertEqual(calls[1][1], {"session_state": "ss-1", "code": "oneid-code"})
         self.assertEqual(calls[2][1], {"ticket": "tk-1", "response_type": "token",
                                        "session_state": "ss-1", "require_seat": "true"})
@@ -173,7 +170,7 @@ class SigninFlowTests(unittest.TestCase):
     def test_new_signin_flow_surfaces_upstream_error(self):
         class Client:
             def get(self, url, **kw):
-                if url.endswith("/phone/login"):
+                if url.endswith("/switch/login"):
                     return FakeResponse({"session_state": "ss-1"})
                 return FakeResponse({"error": "invalid_grant",
                                      "error_description": "code expired"}, 400)

@@ -17,9 +17,34 @@ WorkBuddy 5.13+ 客户端改用 `/auth-v2/realms/copilot/accounts/list` 获取�
 from __future__ import annotations
 
 import logging
+import socket
 import urllib.parse
 
 log = logging.getLogger("admin.wb_login")
+
+
+def login_device_headers() -> dict:
+    """与官方桌面端一致的登录设备头（X-Device-Id 等）。
+
+    官方在 `/auth/state` 与 `/signin/*/login` 上附带本机 `~/.workbuddy/device-id`：
+    签发的桌面令牌里的 `device_id` 声明就来自它。缺这些头拿到的是无设备绑定
+    的网页/无主会话，数据面一用就容易被官方判为盗用并吊销整组会话。
+    """
+    try:
+        from wb_auth_storage import client_config_dir
+        dev = (client_config_dir() / "device-id").read_text(encoding="utf-8").strip()
+    except Exception:
+        dev = ""
+    if not dev:
+        return {}
+    h = {"X-Device-Id": dev, "X-Channel-Device-Id": dev}
+    try:
+        name = socket.gethostname().strip()
+        if name:
+            h["X-Device-Name"] = urllib.parse.quote("".join(list(name)[:64]), safe="")
+    except Exception:
+        pass
+    return h
 
 REGISTER_PATH = "/auth-v2/realms/copilot/user/register"
 AUTH_ACCOUNTS_LIST_PATH = "/auth-v2/realms/copilot/accounts/list"
@@ -130,10 +155,9 @@ def switch_commit_account(client, credential: dict, account: dict, host: str,
     ent = str(account.get("enterpriseId") or "")
     if ent == "personal":
         ent = ""
+    # 官方 switchTo 的 commit body 只有 uid/enterprise_id/response_type，
+    # 不带 session_state：带一个不匹配的 session_state 会让上游原样返回旧令牌。
     body: dict = {"uid": uid, "enterprise_id": ent, "response_type": "token"}
-    state = str(credential.get("sessionState") or "")
-    if state:
-        body["session_state"] = state
     headers = _auth_headers(headers_fn, credential, host,
                             {"Content-Type": "application/json"})
     try:
