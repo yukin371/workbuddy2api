@@ -602,6 +602,40 @@
         </div>
         <div id="syncStatus" class="text-sm text-slate-500 mt-4"></div>
       </div>
+
+      <h2 class="font-semibold mb-3 mt-6">WebDAV 多设备同步 <span class="text-xs font-normal text-emerald-600">默认推荐坚果云</span></h2>
+      <div class="card p-5 max-w-2xl">
+        <p class="text-xs text-slate-400 mb-4">把账号凭证、模型配置、模型分组、API Key 与客户端参数加密后上传到自己的 WebDAV；多台设备填<b>相同的同步密钥</b>即可互相同步。推荐坚果云：在「账户信息 → 安全选项 → 第三方应用管理」生成应用密码，地址填 <code class="text-[11px]">https://dav.jianguoyun.com/dav/</code>。数据使用上方「同步密钥」端到端加密，云端只保存密文 <code class="text-[11px]">workbuddy2api-sync.enc</code>。</p>
+        <div class="flex flex-wrap gap-2 mb-3">
+          <button type="button" onclick="fillJianguoyun()" class="text-xs px-2.5 py-1 rounded-lg border hover:bg-slate-50"><i class="fa-solid fa-cloud mr-1"></i>填入坚果云地址</button>
+          <a class="text-xs px-2.5 py-1 rounded-lg border hover:bg-slate-50 no-underline" href="https://www.jianguoyun.com/#/safe" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-key mr-1"></i>获取坚果云应用密码</a>
+        </div>
+        <label class="block text-sm mb-1">WebDAV 地址</label>
+        <input id="wdUrl" class="w-full border rounded-lg px-3 py-2 mb-3 text-sm font-mono" placeholder="https://dav.jianguoyun.com/dav/" />
+        <div class="grid md:grid-cols-2 gap-3 mb-3">
+          <div>
+            <label class="block text-sm mb-1">账号 / 邮箱</label>
+            <input id="wdUser" class="w-full border rounded-lg px-3 py-2 text-sm" placeholder="坚果云登录邮箱" autocomplete="username" />
+          </div>
+          <div>
+            <label class="block text-sm mb-1">密码 / 应用密码</label>
+            <div class="flex gap-2">
+              <input id="wdPass" type="password" class="flex-1 min-w-0 border rounded-lg px-3 py-2 text-sm font-mono" placeholder="坚果云第三方应用密码" autocomplete="current-password" />
+              <button type="button" onclick="const i=$('#wdPass');i.type=i.type==='password'?'text':'password'" class="px-3 py-1.5 rounded-lg border text-sm" title="显示/隐藏"><i class="fa-solid fa-eye"></i></button>
+            </div>
+          </div>
+        </div>
+        <label class="block text-sm mb-1">同步目录</label>
+        <input id="wdDir" class="w-full border rounded-lg px-3 py-2 mb-3 text-sm font-mono" placeholder="/workbuddy2api" />
+        <div class="flex gap-2 flex-wrap">
+          <button onclick="saveWebdavConfig()" class="px-3 py-1.5 rounded-lg border text-sm hover:bg-slate-50">保存 WebDAV 配置</button>
+          <button onclick="webdavAction('test','测试连接')" class="px-3 py-1.5 rounded-lg border text-sm hover:bg-slate-50">测试连接</button>
+          <button onclick="webdavAction('sync','双向同步','将从 WebDAV 拉取合并并上传本机最新数据，继续？')" class="px-3 py-1.5 rounded-lg btn-primary text-sm"><i class="fa-solid fa-arrows-rotate mr-1"></i> 双向同步</button>
+          <button onclick="webdavAction('push','上传到云端','确认把本机数据加密上传到 WebDAV？')" class="px-3 py-1.5 rounded-lg border text-sm hover:bg-slate-50">仅上传</button>
+          <button onclick="webdavAction('pull','从云端合并','将从 WebDAV 下载并按更新时间合并到本机，继续？')" class="px-3 py-1.5 rounded-lg border text-sm hover:bg-slate-50">仅拉取合并</button>
+        </div>
+        <div id="wdStatus" class="text-sm text-slate-500 mt-4"></div>
+      </div>
     </section>
 
     <!-- 积分到期面板：本次新增。
@@ -727,6 +761,15 @@
         <input id="newPwd" type="password" class="w-full border rounded-lg px-3 py-2 mb-2 text-sm" placeholder="新密码（≥6 位）" />
         <input id="newPwd2" type="password" class="w-full border rounded-lg px-3 py-2 mb-3 text-sm" placeholder="确认新密码" />
         <button onclick="changePassword()" class="px-3 py-1.5 rounded-lg btn-primary text-sm">保存新密码</button>
+      </div>
+
+      <h2 class="font-semibold mb-3 mt-4">网关访问</h2>
+      <div class="card p-5 max-w-md">
+        <label class="flex items-start gap-2 text-sm cursor-pointer">
+          <input id="noKeyToggle" type="checkbox" class="mt-0.5" onchange="saveNoKeySetting(this.checked)" />
+          <span><b>允许无 API Key 访问</b><br><span class="text-xs text-slate-400">本地个人使用时开启：/v1/models、/v1/chat/completions、/v1/messages 等不携带 Key 也按无限额度本地 Key 放行。仅建议在本机或可信局域网使用。</span></span>
+        </label>
+        <div id="noKeyStatus" class="text-xs text-slate-500 mt-3"></div>
       </div>
 
       <!-- 逆向产物（开发/测试环境工具） -->

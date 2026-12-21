@@ -31,7 +31,7 @@ from admin.config import settings
 from admin.db import SessionLocal, get_db
 from admin.models import Account, AccountModelCooldown, ApiKey, ModelConfig, UsageLog
 from admin.routers.models import _is_model_allowed
-from admin.security import check_quota, get_key_row
+from admin.security import allow_no_key, check_quota, get_key_row, local_client_key
 from admin.pool import POOL
 from upstream_compat import (
     normalize_tool_choice,
@@ -1160,12 +1160,15 @@ async def _penalize_account(db, acc, kind, status, text, *, model="", reset_at=N
 
 async def _admit_key(db, x_api_key, authorization):
     """校验 API Key 与配额；返回 (key, None) 或 (None, 拒绝响应)。"""
+    from admin.security import allow_no_key, local_client_key
     api_key = x_api_key
     if not api_key and authorization and authorization.startswith("Bearer "):
         api_key = authorization[7:].strip()
     if not api_key:
-        return None, JSONResponse(status_code=401,
-                                  content={"error": {"message": "缺少 API Key", "type": "auth_error"}})
+        if not await _blocking_call(allow_no_key, db):
+            return None, JSONResponse(status_code=401,
+                                      content={"error": {"message": "缺少 API Key", "type": "auth_error"}})
+        return local_client_key(), None
     key = await _blocking_call(get_key_row, db, api_key)
     if not key:
         return None, JSONResponse(status_code=401,
@@ -3143,8 +3146,9 @@ async def anthropic_count_tokens(
     if not api_key and authorization and authorization.startswith("Bearer "):
         api_key = authorization[7:].strip()
     if not api_key:
-        return JSONResponse(status_code=401, content={"error": {"message": "缺少 API Key", "type": "auth_error"}})
-    if not await _blocking_call(get_key_row, db, api_key):
+        if not allow_no_key(db):
+            return JSONResponse(status_code=401, content={"error": {"message": "缺少 API Key", "type": "auth_error"}})
+    elif not await _blocking_call(get_key_row, db, api_key):
         return JSONResponse(status_code=401, content={"error": {"message": "无效 API Key", "type": "auth_error"}})
 
     try:
@@ -3161,6 +3165,7 @@ async def anthropic_count_tokens(
 
 
 @router.get("/v1/models")
+@router.get("/models")
 def models(
     db: Session = Depends(get_db),
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
@@ -3186,10 +3191,13 @@ def models(
     if not api_key and authorization and authorization.startswith("Bearer "):
         api_key = authorization[7:].strip()
     if not api_key:
-        return JSONResponse(status_code=401, content={"error": {"message": "缺少 API Key", "type": "auth_error"}})
-    key = get_key_row(db, api_key)
-    if not key:
-        return JSONResponse(status_code=401, content={"error": {"message": "无效 API Key", "type": "auth_error"}})
+        if not allow_no_key(db):
+            return JSONResponse(status_code=401, content={"error": {"message": "缺少 API Key", "type": "auth_error"}})
+        key = local_client_key()
+    else:
+        key = get_key_row(db, api_key)
+        if not key:
+            return JSONResponse(status_code=401, content={"error": {"message": "无效 API Key", "type": "auth_error"}})
     try:
         check_quota(key)
     except Exception as e:

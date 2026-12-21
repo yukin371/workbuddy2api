@@ -328,3 +328,52 @@ async def receive(request: Request, db: Session = Depends(get_db)):
         "models": {"added": model_added, "updated": model_updated},
         "client_profile": profile_result,
     }
+
+
+# ---------- 自定义 WebDAV 多设备同步（默认推荐坚果云） ----------
+
+class WebdavConfigIn(BaseModel):
+    url: str = ""
+    username: str = ""
+    password: str = ""
+    dir: str = "/workbuddy2api"
+
+
+@router.get("/webdav/config")
+def webdav_config(_: bool = Depends(require_admin), db: Session = Depends(get_db)):
+    from admin import webdav_sync
+    cfg = webdav_sync.get_config(db)
+    cfg["secret"] = _get_setting(db, _K_SECRET)
+    return cfg
+
+
+@router.post("/webdav/config")
+def webdav_save(body: WebdavConfigIn, _: bool = Depends(require_admin),
+                db: Session = Depends(get_db)):
+    from admin import webdav_sync
+    cfg = webdav_sync.save_config(db, body.url, body.username, body.password, body.dir)
+    return {"ok": True, **cfg}
+
+
+@router.post("/webdav/test")
+def webdav_test(_: bool = Depends(require_admin), db: Session = Depends(get_db)):
+    from admin import webdav_sync
+    return webdav_sync.test_connection(db)
+
+
+@router.post("/webdav/push")
+def webdav_push(_: bool = Depends(require_admin), db: Session = Depends(get_db)):
+    from admin import webdav_sync
+    return webdav_sync.push(db)
+
+
+@router.post("/webdav/pull")
+def webdav_pull(_: bool = Depends(require_admin), db: Session = Depends(get_db)):
+    from admin import webdav_sync
+    return webdav_sync.pull_merge(db)
+
+
+@router.post("/webdav/sync")
+def webdav_sync_now(_: bool = Depends(require_admin), db: Session = Depends(get_db)):
+    from admin import webdav_sync
+    return webdav_sync.sync_now(db)

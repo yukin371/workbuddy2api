@@ -8,7 +8,39 @@ from datetime import datetime, timedelta
 from fastapi import Header, HTTPException
 
 from admin.config import settings
-from admin.models import ApiKey
+from admin.models import ApiKey, SystemSetting
+
+NO_KEY_SETTING = "allow_no_key"
+
+
+def no_key_default() -> bool:
+    """Desktop/local installs allow keyless access by default; servers stay secure."""
+    return (os.getenv("WORKBUDDY_DESKTOP") == "1"
+            or os.getenv("ADMIN_ALLOW_NO_KEY", "0") == "1")
+
+
+def allow_no_key(db) -> bool:
+    """Whether /v1 endpoints may be called without an API Key (local personal use)."""
+    row = db.query(SystemSetting).filter(SystemSetting.key == NO_KEY_SETTING).first()
+    if row is not None:
+        return str(row.value or "").strip().lower() in ("1", "true", "yes", "on")
+    return no_key_default()
+
+
+def set_allow_no_key(db, enabled: bool) -> None:
+    row = db.query(SystemSetting).filter(SystemSetting.key == NO_KEY_SETTING).first()
+    value = "1" if enabled else "0"
+    if row is not None:
+        row.value = value
+    else:
+        db.add(SystemSetting(key=NO_KEY_SETTING, value=value))
+    db.commit()
+
+
+def local_client_key() -> ApiKey:
+    """Virtual unlimited key used for keyless local requests (never persisted)."""
+    return ApiKey(id=0, name="本地无 Key", status="active", unlimited=1,
+                  credit_limit=0, credit_used=0, group_id=0, account_id=None)
 
 
 # ---------------------------------------------------------------------------

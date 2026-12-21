@@ -285,7 +285,7 @@ function enterApp() {
   // 日志（loadLogs）**有意不在这里调**：它要额外打 3 个请求（选项/汇总/列表），
   // 而用户可能根本不打开日志面板 —— 让首屏为它付代价是纯浪费，
   // 改成切到该面板时由 openLogsPanel() 按需加载。
-  loadAccounts(); loadKeys(); loadModels(); loadSchedules(); loadSyncConfig(); loadShareInfo();
+  loadAccounts(); loadKeys(); loadModels(); loadSchedules(); loadSyncConfig(); loadWebdavConfig(); loadNoKeySetting(); loadShareInfo();
   // 还原地址栏里的面板（刷新后停在原页面，而不是跳回「账号」首页）。
   // updateUrl:false —— 地址栏本来就是这个值，不必再写一次。
   activateTab(_tabFromUrl(), { updateUrl: false });

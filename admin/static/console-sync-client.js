@@ -494,3 +494,68 @@ async function searchSource(){
         <div class="text-slate-500 break-all">${esc(h.text)}</div>
       </div>`).join("");
 }
+
+/* ==================== WebDAV 多设备同步（默认推荐坚果云） ==================== */
+function fillJianguoyun(){
+  if($("#wdUrl") && (!$("#wdUrl").value.trim())) $("#wdUrl").value = "https://dav.jianguoyun.com/dav/";
+  if($("#wdDir") && !$("#wdDir").value.trim()) $("#wdDir").value = "/workbuddy2api";
+  $("#wdUser")?.focus();
+  toast("已填入坚果云 WebDAV 地址；账号填坚果云邮箱，密码填应用密码");
+}
+async function loadWebdavConfig(){
+  const r = await api("/api/sync/webdav/config"); if(!r.ok) return;
+  const d = await r.json();
+  if($("#wdUrl")) $("#wdUrl").value = d.url || "";
+  if($("#wdUser")) $("#wdUser").value = d.username || "";
+  if($("#wdPass")) $("#wdPass").value = d.password || "";
+  if($("#wdDir")) $("#wdDir").value = d.dir || "/workbuddy2api";
+  if($("#wdStatus")) $("#wdStatus").innerHTML = `当前：${d.configured
+    ? '<span class="text-emerald-600">已配置</span>' : '<span class="text-slate-400">未配置</span>'}
+    · 文件：<code>${esc((d.dir || "/workbuddy2api").replace(/\/+$/,""))}/workbuddy2api-sync.enc</code>`;
+}
+async function saveWebdavConfig(){
+  const body = { url:$("#wdUrl").value.trim(), username:$("#wdUser").value.trim(),
+    password:$("#wdPass").value, dir:$("#wdDir").value.trim() || "/workbuddy2api" };
+  const r = await api("/api/sync/webdav/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok){ toast((d.detail && (d.detail.message || d.detail)) || "保存失败","err"); return; }
+  toast("WebDAV 配置已保存"); loadWebdavConfig();
+}
+async function webdavAction(path, label, confirmText){
+  if(confirmText && !await uiConfirm({kind:"warn", danger:false, title:label, message:confirmText, okText:label})) return;
+  toast("正在" + label + "...","ok");
+  const r = await api("/api/sync/webdav/" + path,{method:"POST"});
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok){
+    const msg = (d.detail && (d.detail.message || d.detail)) || (label + "失败");
+    if($("#wdStatus")) $("#wdStatus").innerHTML = `<span class="text-red-500">${esc(String(msg))}</span>`;
+    toast(String(msg),"err"); return;
+  }
+  let text = "";
+  if(path === "test") text = "连接正常，目录已就绪";
+  else if(path === "push") text = `上传成功（${d.accounts||0} 个账号 / ${d.models||0} 个模型 / ${d.keys||0} 个 Key）`;
+  else if(path === "pull") text = d.empty ? "云端暂无同步文件" : `已合并云端数据：账号 +${d.accounts||0} / 模型 +${d.models||0} / 分组 +${d.groups||0} / Key +${d.keys||0}`;
+  else text = `双向同步完成：账号 +${d.accounts||0} / 模型 +${d.models||0} / 分组 +${d.groups||0} / Key +${d.keys||0}`;
+  if($("#wdStatus")) $("#wdStatus").innerHTML = `<span class="text-emerald-600">${esc(text)}</span>`;
+  toast(text);
+  if(path !== "test"){
+    try{ loadAccounts?.(); loadModels?.(); loadKeys?.(); loadSyncConfig(); }catch(_){}
+  }
+}
+
+/* ==================== 无 API Key 本地访问 ==================== */
+async function loadNoKeySetting(){
+  const r = await api("/api/maintenance/no-key"); if(!r.ok) return;
+  const d = await r.json();
+  if($("#noKeyToggle")) $("#noKeyToggle").checked = !!d.enabled;
+  if($("#noKeyStatus")) $("#noKeyStatus").innerHTML = d.enabled
+    ? '<span class="text-emerald-600">已开启</span>：/v1/models 与对话接口不携带 Key 也可直接访问。'
+    : '<span class="text-slate-400">已关闭</span>：/v1/* 必须提供有效 API Key。';
+}
+async function saveNoKeySetting(enabled){
+  const r = await api("/api/maintenance/no-key",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled:!!enabled})});
+  const d = await r.json().catch(()=>({}));
+  if(!r.ok){ toast((d.detail && (d.detail.message || d.detail)) || "保存失败","err"); loadNoKeySetting(); return; }
+  toast(enabled ? "已允许无 Key 访问" : "已关闭无 Key 访问");
+  loadNoKeySetting();
+}

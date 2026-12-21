@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 
 from admin import wb_login
 from admin.db import get_db
-from admin.models import Account
+from admin.models import Account, AccountModelCooldown
 from admin.ratelimit import get_client_ip
 from admin.security import require_admin
 
@@ -296,6 +296,11 @@ def _store_locked(credential: str, meta: dict, balance: dict, uid: str,
         existing.breaker_until = None
         existing.cool_until = None
         existing.cool_kind = ""
+        existing.last_err_msg = ""
+        existing.last_err_at = None
+        existing.last_upstream_error = ""
+        db.query(AccountModelCooldown).filter(
+            AccountModelCooldown.account_id == existing.id).delete(synchronize_session=False)
         _apply_balance(existing)
         db.commit()
         db.refresh(existing)

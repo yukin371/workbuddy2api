@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from starlette.background import BackgroundTask
 from sqlalchemy.orm import Session
 
@@ -19,6 +20,23 @@ from desktop.common import VERSION, RELEASES_URL
 
 router = APIRouter(prefix="/api/maintenance", tags=["maintenance"], dependencies=[Depends(require_admin)])
 MAX_RESTORE_BYTES = 512 * 1024 * 1024
+
+
+class NoKeyToggle(BaseModel):
+    enabled: bool
+
+
+@router.get("/no-key")
+def get_no_key(db: Session = Depends(get_db)):
+    from admin.security import allow_no_key, no_key_default
+    return {"enabled": allow_no_key(db), "default": no_key_default()}
+
+
+@router.post("/no-key")
+def set_no_key(body: NoKeyToggle, db: Session = Depends(get_db)):
+    from admin.security import set_allow_no_key
+    set_allow_no_key(db, body.enabled)
+    return {"ok": True, "enabled": body.enabled}
 
 
 @router.get("/update")

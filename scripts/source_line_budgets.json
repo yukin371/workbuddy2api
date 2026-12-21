@@ -16,13 +16,13 @@
     "admin/routers/credits.py": 363,
     "admin/routers/growth.py": 762,
     "admin/routers/growth_center.py": 328,
-    "admin/routers/login.py": 794,
+    "admin/routers/login.py": 805,
     "admin/routers/logs.py": 716,
     "admin/routers/models.py": 552,
-    "admin/routers/proxy.py": 3300,
+    "admin/routers/proxy.py": 3315,
     "admin/routers/proxy_protocol.py": 743,
     "admin/routers/stats.py": 321,
-    "admin/routers/sync.py": 330,
+    "admin/routers/sync.py": 385,
     "admin/routers/wd_native.py": 645,
     "admin/scheduler.py": 1154,
     "admin/server.py": 467,
@@ -35,9 +35,9 @@
     "admin/static/console-page.css": 668,
     "admin/static/console-phone.js": 350,
     "admin/static/console-schedules.js": 347,
-    "admin/static/console-sync-client.js": 496,
+    "admin/static/console-sync-client.js": 565,
     "admin/static/console.css": 434,
-    "admin/static/index.html": 841,
+    "admin/static/index.html": 890,
     "admin/static/join.html": 744,
     "admin/wb_login.py": 1200,
     "anthropic_adapter.py": 625,
@@ -58,6 +58,7 @@
     "wb_install.py": 1034,
     "desktop/updates.py": 378,
     "tests/test_updater.py": 322,
-    "scripts/check_wb_login_accounts.py": 330
+    "scripts/check_wb_login_accounts.py": 330,
+    "admin/webdav_sync.py": 380
   }
 }
