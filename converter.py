@@ -22,6 +22,7 @@ workbuddy2api — 把 CodeBuddy / WorkBuddy 的订阅暴露成标准 OpenAI 兼�
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -373,6 +374,35 @@ class CredentialManager:
         tok = _get_turing_device_token()
         if tok:
             h["X-Device-Token"] = tok
+        # 官方客户端身份头（对应桌面端 runIdentityHeaders）：令牌来自
+        # token_source=enterprise_switch 时，请求必须带 X-Auth-Method /
+        # X-Userinfo；缺失会让上游把数据面请求视为非官方会话。
+        claims: dict = {}
+        try:
+            seg = str(auth.get("accessToken") or "").split(".")[1]
+            seg += "=" * (-len(seg) % 4)
+            obj = json.loads(base64.urlsafe_b64decode(seg))
+            claims = obj if isinstance(obj, dict) else {}
+        except Exception:
+            claims = {}
+        method = str(claims.get("token_source") or "")
+        uid = str(account.get("uid") or "")
+        id_source = str(account.get("idSource") or account.get("id_source") or "")
+        if method:
+            h["X-Auth-Method"] = method
+        if id_source:
+            h["X-Id-Source"] = id_source
+        if uid and (account.get("enterpriseId") or id_source or method):
+            info = {"uin": uid}
+            if account.get("enterpriseId"):
+                info["owner_uin"] = str(account["enterpriseId"])
+            if id_source:
+                info["id_source"] = id_source
+            if method:
+                info["token_source"] = method
+            h["X-Userinfo"] = base64.b64encode(
+                json.dumps(info, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            ).decode("ascii")
         return h
 
     def get_headers(self, extra: dict | None = None) -> dict:

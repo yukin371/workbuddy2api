@@ -23,6 +23,7 @@ log = logging.getLogger("admin.wb_login")
 
 REGISTER_PATH = "/auth-v2/realms/copilot/user/register"
 AUTH_ACCOUNTS_LIST_PATH = "/auth-v2/realms/copilot/accounts/list"
+SWITCH_COMMIT_PATH = "/auth-v2/realms/copilot/signin/switch/commit"
 LOGIN_ENTERPRISE_PATH = "/console/login/enterprise"
 PLUGIN_ACCOUNTS_PATH = "/v2/plugin/accounts"
 CONSOLE_ACCOUNTS_PATH = "/console/accounts"
@@ -112,6 +113,58 @@ def switch_login_account(client, host: str, headers_fn,
                     r.status_code, r.text[:200])
     return {"ok": ok, "status": r.status_code, "code": obj.get("code"),
             "message": str(obj.get("msg") or ""), "body": obj or None}
+
+
+def switch_commit_account(client, credential: dict, account: dict, host: str,
+                          headers_fn) -> dict:
+    """POST `/auth-v2/realms/copilot/signin/switch/commit` 升级登录令牌。
+
+    signin/finalize 直接发的只是 `token_source=oneid_login`、`terminal_type=web`
+    的「网页未选账号」令牌；官方桌面端选完账号后会再 commit 一次，换到
+    `token_source=enterprise_switch` 的正式会话。缺少这一步时令牌在网页侧
+    看似可用，但用于桌面端数据面会被官方判定异常并吊销。
+    """
+    uid = str(account.get("uid") or "")
+    if not uid:
+        return {"ok": False, "status": 0, "message": "缺少 uid，无法切换账号"}
+    ent = str(account.get("enterpriseId") or "")
+    if ent == "personal":
+        ent = ""
+    body: dict = {"uid": uid, "enterprise_id": ent, "response_type": "token"}
+    state = str(credential.get("sessionState") or "")
+    if state:
+        body["session_state"] = state
+    headers = _auth_headers(headers_fn, credential, host,
+                            {"Content-Type": "application/json"})
+    try:
+        r = client.post(host + SWITCH_COMMIT_PATH, json=body, headers=headers)
+    except Exception as exc:
+        log.warning("wb_login: 切换账号会话请求失败：%s", exc)
+        return {"ok": False, "status": 0, "message": str(exc), "body": None}
+    obj = _json(r) or {}
+    access = str(obj.get("access_token") or "")
+    refresh = str(obj.get("refresh_token") or "")
+    ok = r.status_code < 400 and bool(access and refresh)
+    if not ok:
+        log.warning("wb_login: 切换账号会话未成功 status=%s body=%s",
+                    r.status_code, r.text[:200])
+        return {"ok": False, "status": r.status_code,
+                "message": str(obj.get("error_description") or obj.get("error")
+                               or obj.get("msg") or ""),
+                "body": obj or None}
+    tokens = {
+        "accessToken": access,
+        "refreshToken": refresh,
+        "expiresIn": int(obj.get("expires_in") or 0),
+        "refreshExpiresIn": int(obj.get("refresh_expires_in") or 0),
+        "tokenType": str(obj.get("token_type") or "Bearer"),
+        "enterpriseId": "" if str(obj.get("enterprise_id") or "") in ("", "personal")
+                        else str(obj.get("enterprise_id")),
+    }
+    if obj.get("domain"):
+        tokens["domain"] = str(obj["domain"])
+    log.info("wb_login: 账号会话已切换（switch/commit）")
+    return {"ok": True, "status": r.status_code, "tokens": tokens}
 
 
 def register_cloud_account(client, credential: dict, host: str, headers_fn) -> dict:

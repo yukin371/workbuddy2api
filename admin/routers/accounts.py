@@ -178,6 +178,23 @@ def _export_items(rows: list[Account], format: str = 'backup') -> list[str]:
 
 def _client_export(raw: str) -> str:
     try:
+        data = json.loads(normalize_credential(raw))
+        if (isinstance(data, dict) and isinstance(data.get("auth"), dict)
+                and isinstance(data.get("account"), dict)):
+            acct = data["account"]
+            # 5.13+ 客户端按多账号结构读取（accounts/allAccounts）；老凭证只有
+            # 顶层 account/auth，直接注入会被判为不完整而回到登录页。
+            if not data.get("accounts"):
+                data["accounts"] = [dict(acct)]
+            if not data.get("allAccounts"):
+                data["allAccounts"] = [dict(acct)]
+            data["auth"].setdefault(
+                "scope", "acr offline_access profile basic roles email web-origins")
+            for key, val in (("avatarUrl", ""), ("uniqueUserId", ""),
+                             ("loginMethod", ""), ("wechatOpenId", ""),
+                             ("wecomStatus", {}), ("logOutEnable", True)):
+                acct.setdefault(key, val)
+            raw = json.dumps(data, ensure_ascii=False)
         return encrypt_credential(raw)
     except CredentialDecodeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
@@ -1039,8 +1056,19 @@ def inject_to_client(acc_id: int, body: InjectIn, _: bool = Depends(require_admi
     target = os.path.join(d, "workbuddy-desktop.info")
     from wb_auth_storage import backup_client_auth, mark_client_auth_active
     backup = backup_client_auth(target, raw)
-    with open(target, "w", encoding="utf-8") as f:
+    tmp = target + ".inject.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         f.write(raw)
+    try:
+        os.replace(tmp, target)
+    except OSError:
+        # 客户端正好持有文件句柄时退回直接覆盖，避免残留临时文件。
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        with open(target, "w", encoding="utf-8") as f:
+            f.write(raw)
     mark_client_auth_active(target)
     return {"ok": True, "target": target, "backup": backup, "account": acc.name, "uid": acc.uid}
 

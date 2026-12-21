@@ -130,40 +130,60 @@ class AccountFlowTests(unittest.TestCase):
         self.assertIn("重新获取验证码", ctx.exception.message)
 
 
-class _BrokerSession:
-    sid = "s" * 32
-    oneid_state = "oneid-state"
-    kc_url = "https://www.workbuddy.cn/kc"
+class SigninFlowTests(unittest.TestCase):
+    def test_new_signin_flow_exchanges_code_and_finalizes_tokens(self):
+        calls = []
 
-    def __init__(self, failures):
-        self.failures = failures
-        self.calls = 0
-        self.client = SimpleNamespace(cookies=SimpleNamespace(jar=[]))
+        class Client:
+            def get(self, url, **kw):
+                path = "/" + url.split("://", 1)[1].split("/", 1)[1]
+                calls.append((path, kw.get("params")))
+                if path.endswith("/signin/phone/login"):
+                    return FakeResponse({"session_state": "ss-1", "request_id": "r1"})
+                if path.endswith("/signin/oneid/exchange"):
+                    return FakeResponse({"status": "ready_to_login", "ticket": "tk-1"})
+                if path.endswith("/signin/finalize"):
+                    return FakeResponse({
+                        "status": "ready_to_login", "access_token": "access-1",
+                        "refresh_token": "refresh-1", "expires_in": 3600,
+                        "refresh_expires_in": 7200, "token_type": "Bearer",
+                        "domain": "www.workbuddy.cn", "enterprise_id": "personal"})
+                raise AssertionError(path)
 
-    def _follow(self, url, referer):
-        self.calls += 1
-        if self.calls <= self.failures:
-            return FakeResponse({"error": "bad gateway"}, 502)
-        self.client.cookies.jar.append(SimpleNamespace(name="KEYCLOAK_SESSION"))
-        return FakeResponse({}, 200)
+        sess = SimpleNamespace(plugin_state="st-1", client=Client(),
+                               _headers=lambda extra=None, referer=None: dict(extra or {}))
+        cred = wb_login._exchange_signin_tokens(sess, "oneid-code")
+        self.assertEqual(cred["accessToken"], "access-1")
+        self.assertEqual(cred["refreshToken"], "refresh-1")
+        self.assertEqual(cred["enterpriseId"], "")
+        self.assertEqual(cred["sessionState"], "ss-1")
+        self.assertEqual([c[0] for c in calls], [
+            "/auth-v2/realms/copilot/signin/phone/login",
+            "/auth-v2/realms/copilot/signin/oneid/exchange",
+            "/auth-v2/realms/copilot/signin/finalize",
+        ])
+        self.assertEqual(calls[0][1], {
+            "platform": "app",
+            "redirect_uri": "https://www.workbuddy.cn/login/signin-callback?platform=workbuddy",
+            "state": "st-1"})
+        self.assertEqual(calls[1][1], {"session_state": "ss-1", "code": "oneid-code"})
+        self.assertEqual(calls[2][1], {"ticket": "tk-1", "response_type": "token",
+                                       "session_state": "ss-1", "require_seat": "true"})
 
+    def test_new_signin_flow_surfaces_upstream_error(self):
+        class Client:
+            def get(self, url, **kw):
+                if url.endswith("/phone/login"):
+                    return FakeResponse({"session_state": "ss-1"})
+                return FakeResponse({"error": "invalid_grant",
+                                     "error_description": "code expired"}, 400)
 
-class TransientUpstreamTests(unittest.TestCase):
-    def test_broker_502_is_retried_with_same_code(self):
-        sess = _BrokerSession(failures=2)
-        with mock.patch.object(wb_login.time, "sleep"):
-            wb_login._exchange_code_for_session(sess, "auth-code")
-        self.assertEqual(sess.calls, 3)
-
-    def test_persistent_broker_502_is_clear_and_retryable(self):
-        sess = _BrokerSession(failures=9)
-        with mock.patch.object(wb_login.time, "sleep"):
-            with self.assertRaises(wb_login.WbLoginError) as ctx:
-                wb_login._exchange_code_for_session(sess, "auth-code")
-        self.assertEqual(ctx.exception.reason, "upstream_unavailable")
-        self.assertEqual(ctx.exception.step, "broker_endpoint")
-        self.assertIn("HTTP 502", ctx.exception.message)
-        self.assertEqual(sess.calls, 3)
+        sess = SimpleNamespace(plugin_state="st-1", client=Client(),
+                               _headers=lambda extra=None, referer=None: dict(extra or {}))
+        with self.assertRaises(wb_login.WbLoginError) as ctx:
+            wb_login._exchange_signin_tokens(sess, "bad")
+        self.assertEqual(ctx.exception.step, "signin_exchange")
+        self.assertIn("code expired", ctx.exception.message)
 
     def test_second_verify_with_used_code_never_leaks_state_token(self):
         sess = SimpleNamespace(sms_verified=True, lock=None)

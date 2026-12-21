@@ -652,7 +652,7 @@ def _exchange_signin_tokens(sess: PhoneLoginSession, code: str) -> dict:
     redirect = f"{HOST}/login/signin-callback?platform=workbuddy"
     r = sess.client.get(
         f"{HOST}/auth-v2/realms/copilot/signin/phone/login",
-        params={"platform": "web", "redirect_uri": redirect, "state": sess.plugin_state},
+        params={"platform": "app", "redirect_uri": redirect, "state": sess.plugin_state},
         headers=sess._headers({"Accept": "application/json"}))
     start = _signin_payload(r, "signin_start")
     session = str(start.get("session_state") or "")
@@ -771,6 +771,24 @@ def _verify_sms_locked(sess: PhoneLoginSession, code: str) -> dict:
     # 9) OneID 授权码走新版 signin 流程换令牌（含企业/个人账号上下文）
     cred = _exchange_signin_tokens(sess, oneid_code)
     account = _prepare_account(sess, cred)
+    # 9b) 官方桌面端选账号后的 commit：把网页端「未选账号」令牌升级为
+    #     `token_source=enterprise_switch` 的正式会话；不升级会被风控吊销。
+    from admin import wb_login_cloud as cloud
+    switched = cloud.switch_commit_account(sess.client, cred, account, HOST, sess._headers)
+    if switched.get("ok"):
+        merged = dict(cred)
+        merged.update(switched["tokens"])
+        merged["sessionState"] = cred.get("sessionState", "")
+        if cred.get("scope"):
+            merged["scope"] = cred["scope"]
+        cred = merged
+        claims = _decode_jwt_payload(cred.get("accessToken", "")) or {}
+        _logger.info("wb_login: 正式令牌 token_source=%s terminal_type=%s login_method=%s",
+                     claims.get("token_source"), claims.get("terminal_type"),
+                     claims.get("login_method"))
+    else:
+        _logger.warning("wb_login: 账号会话切换失败（仍用原始令牌）：%s",
+                        switched.get("message") or switched.get("status"))
 
     built = build_credential_json(cred, account)
     check = validate_credential(built)
@@ -796,6 +814,7 @@ def build_credential_json(token: dict, account: dict) -> str:
     acct = {
         "uid": str(account.get("uid") or ""),
         "nickname": str(account.get("nickname") or ""),
+        "avatarUrl": str(account.get("avatarUrl") or ""),
         "uin": str(account.get("uin") or ""),
         "type": str(account.get("type") or "personal"),
         "lastLogin": True,
@@ -809,9 +828,14 @@ def build_credential_json(token: dict, account: dict) -> str:
         "idp": str(account.get("idp") or ""),
         "areaInfoComplete": bool(account.get("areaInfoComplete", False)),
         "oneidAccountId": str(account.get("oneidAccountId") or ""),
+        "uniqueUserId": str(account.get("uniqueUserId") or ""),
         "isCurrentOneIdEnterprise": bool(account.get("isCurrentOneIdEnterprise", False)),
         "isCurrentOneIdPersonal": bool(account.get("isCurrentOneIdPersonal", False)),
         "isFirstLogin": bool(account.get("isFirstLogin", False)),
+        "loginMethod": str(account.get("loginMethod") or ""),
+        "wechatOpenId": str(account.get("wechatOpenId") or ""),
+        "wecomStatus": account.get("wecomStatus") or {},
+        "logOutEnable": True,
     }
     phone = str(account.get("phoneNumber") or "")
     if phone:
@@ -829,16 +853,20 @@ def build_credential_json(token: dict, account: dict) -> str:
         "tokenType": str(token.get("tokenType") or "Bearer"),
         "sessionState": str(token.get("sessionState") or ""),
         "domain": str(token.get("domain") or urllib.parse.urlparse(HOST).netloc),
+        "scope": str(token.get("scope") or
+                     "acr offline_access profile basic roles email web-origins"),
         "lastRefreshTime": now_ms,
     }
     if expires_in:
         auth["expiresAt"] = now_ms + expires_in * 1000
     if refresh_expires_in:
         auth["refreshExpiresAt"] = now_ms + refresh_expires_in * 1000
-    if token.get("scope"):
-        auth["scope"] = str(token["scope"])
 
-    return json.dumps({"account": acct, "auth": auth}, ensure_ascii=False, indent=2)
+    # 5.13+ 客户端按多账号结构读取登录态：缺少 accounts/allAccounts 会判定
+    # 凭证不完整，导致「注入本机后仍要求重新登录」。
+    return json.dumps({"account": acct, "auth": auth,
+                       "accounts": [dict(acct)], "allAccounts": [dict(acct)]},
+                      ensure_ascii=False, indent=2)
 
 
 # ---------------------------------------------------------------------------
