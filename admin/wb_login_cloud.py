@@ -51,13 +51,11 @@ def _auth_headers(headers_fn, credential: dict, host: str, extra: dict | None = 
 
 def login_enterprise(client, state: str, host: str, headers_fn,
                      platform: str = "workbuddy",
-                     enterprise_id: str = "personal") -> dict:
-    """POST `/console/login/enterprise/{id}?state=` 绑定个人/企业上下文。
+                     enterprise_id: str = "") -> dict:
+    """POST `/console/login/enterprise[/{id}]?state=` 绑定个人/企业上下文。
 
-    官方 Web 登录在换取 plugin token 前必做这一步，且路径带上目标企业 id：
-    个人版账号在账号列表中的 enterpriseId 就是字面量 `personal`
-    （不是空串）；缺少或传空只会得到 `token_source=oneid_login` 令牌，
-    新账号接口报 `10000 enterprise not found`。
+    官方 Web 账号列表 `/console/accounts` 对个人账号不给 enterpriseId，
+    因此路径不带 id、随后 switch 传 `{}`；企业账号才带真实企业 id。
     """
     extra = {"X-Domain": urllib.parse.urlparse(host).netloc,
              "X-Product-Code": platform}

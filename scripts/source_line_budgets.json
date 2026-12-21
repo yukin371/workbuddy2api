@@ -39,7 +39,7 @@
     "admin/static/console.css": 434,
     "admin/static/index.html": 841,
     "admin/static/join.html": 744,
-    "admin/wb_login.py": 1227,
+    "admin/wb_login.py": 1240,
     "anthropic_adapter.py": 625,
     "converter.py": 1714,
     "desensitize.py": 593,

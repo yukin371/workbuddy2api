@@ -710,14 +710,28 @@ def _exchange_code_for_session(sess: PhoneLoginSession, code: str) -> None:
 
 
 def _bind_device_state(sess: PhoneLoginSession) -> None:
-    """让 console 会话认领设备 state（否则 plugin token 一直 11217）。"""
+    """让 console 会话认领设备 state（否则 plugin token 缺少账号上下文）。
+
+    必须像官方网页的 XHR（axios）一样拿到 JSON；用浏览器导航式请求会被
+    302 甩回 `/login/` 页面，看起来“成功”但实际没有绑定设备。
+    """
     domain = urllib.parse.urlparse(HOST).netloc
-    sess._follow(
-        f"{HOST}/console/auth/login?platform=workbuddy"
-        f"&state={urllib.parse.quote(sess.plugin_state)}&domain={domain}",
-        referer=HOST + "/",
-        extra_headers={"X-Domain": domain},
-    )
+    r = sess.client.get(
+        f"{HOST}/console/auth/login",
+        params={"platform": "workbuddy", "state": sess.plugin_state, "domain": domain},
+        headers=sess._headers({"X-Domain": domain}))
+    try:
+        obj = r.json()
+    except Exception:
+        obj = None
+    if (r.status_code != 200 or not isinstance(obj, dict)
+            or obj.get("code") not in (0, None)):
+        _logger.warning("wb_login: 绑定设备 state 失败 status=%s location=%s body=%s",
+                        r.status_code, r.headers.get("location"), r.text[:200])
+        raise WbLoginError(
+            f"绑定登录设备失败（HTTP {r.status_code} {r.headers.get('location') or ''}）".strip(),
+            step="bind_state", upstream=obj or r.text[:200])
+    _logger.info("wb_login: 设备 state 已绑定 status=%s code=%s", r.status_code, obj.get("code"))
 
 
 def _login_enterprise(sess: PhoneLoginSession) -> None:
