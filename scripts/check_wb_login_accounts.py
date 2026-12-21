@@ -192,6 +192,13 @@ class CloudRegisterTests(unittest.TestCase):
     def _session(self, routes):
         return FakeSession(routes)
 
+    def _auth_list(self, uid):
+        acct = {"uid": uid, "enterpriseId": "personal", "accountType": "personal",
+                "enterprise": {"oneidAccountId": "personal", "name": "未知"},
+                "member": {"name": "未知"}, "wb": {"pluginEnabled": True}}
+        return {"code": 0, "data": {"current": {"uid": uid, "enterpriseId": "personal"},
+                                    "accounts": [acct]}}
+
     def test_register_uses_bearer_and_domain(self):
         sess = self._session({("GET", "/auth-v2/realms/copilot/user/register"): (
             {"code": 200, "msg": "register success", "state": "registered"}, 200)})
@@ -205,17 +212,36 @@ class CloudRegisterTests(unittest.TestCase):
         self.assertEqual(kw["headers"]["X-Domain"], "www.workbuddy.cn")
 
     def test_prepare_account_registers_before_fetching(self):
-        sess = self._session({
-            ("GET", "/auth-v2/realms/copilot/user/register"): (
-                {"code": 200, "msg": "register success", "state": "registered"}, 200),
-            ("GET", "/v2/plugin/accounts"): {"code": 0, "data": {"accounts": [
-                {"uid": "uid-new", "nickname": "180****7513", "uin": "1"}]}},
-        })
+        register = ("GET", "/auth-v2/realms/copilot/user/register")
+        sess = self._session({register: ({"code": 200, "state": "registered"}, 200),
+                              ("GET", "/auth-v2/realms/copilot/accounts/list"): self._auth_list("uid-new")})
+        sess.mobile = "18612343215"
         account = wb_login._prepare_account(sess, self.CRED)
-        self.assertEqual(account["uid"], "uid-new")
+        self.assertEqual((account["uid"], account["type"], account["enterpriseId"]),
+                         ("uid-new", "personal", ""))
+        self.assertEqual(account["phoneNumber"], "186****3215")
         paths = [c[1] for c in sess.client.calls]
         self.assertEqual(paths, ["/auth-v2/realms/copilot/user/register",
-                                 "/v2/plugin/accounts"])
+                                 "/auth-v2/realms/copilot/accounts/list"])
+
+    def test_already_registered_new_account_uses_auth_account_list(self):
+        # 复现截图错误：register already_registered + plugin 403 enterprise not found。
+        def get(url, **kw):
+            if url.endswith("/auth-v2/realms/copilot/user/register"):
+                return FakeResponse({"code": 200, "msg": "register success",
+                                     "state": "already_registered"})
+            if url.endswith("/auth-v2/realms/copilot/accounts/list"):
+                return FakeResponse(self._auth_list("uid-list"))
+            if url.endswith("/v2/plugin/accounts"):
+                return FakeResponse({"code": 10000, "msg": "enterprise not found"}, 403)
+            raise AssertionError(url)
+
+        sess = SimpleNamespace(client=SimpleNamespace(
+            get=get, post=lambda *a, **k: None), mobile="186****3215",
+            _headers=lambda extra=None, referer=None: dict(extra or {}))
+        account = wb_login._prepare_account(sess, self.CRED)
+        self.assertEqual(account["uid"], "uid-list")
+        self.assertEqual(account["accountType"], "personal")
 
     def test_plugin_403_html_is_not_fatal_and_console_account_fills_in(self):
         class HtmlResponse(FakeResponse):
@@ -227,6 +253,8 @@ class CloudRegisterTests(unittest.TestCase):
                 return HtmlResponse({}, 403)
             if url.endswith("/auth-v2/realms/copilot/user/register"):
                 return FakeResponse({"code": 200, "state": "registered"})
+            if url.endswith("/auth-v2/realms/copilot/accounts/list"):
+                return FakeResponse({"code": 10000, "msg": "enterprise not found"}, 403)
             if url.endswith("/console/accounts"):
                 return FakeResponse({"code": 0, "data": {"accounts": [
                     {"uid": "uid-console", "nickname": "180****7513", "uin": "9",

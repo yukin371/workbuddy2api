@@ -739,23 +739,19 @@ def _fetch_credential(sess: PhoneLoginSession) -> dict:
 
 
 def _prepare_account(sess: PhoneLoginSession, cred: dict) -> dict:
-    """换取凭证后完成云账号注册并补齐账号信息。
-
-    新手机号经 OneID 建号后，WorkBuddy 云侧还没有账号记录：直接调
-    `/v2/plugin/accounts` 会 403（APISIX HTML），凭证也会因缺 uid 无法入库。
-    官方网页端登录后先用新 token 调 `user/register` 建档，账号接口才可用。
-    """
+    """云账号注册并补齐账号信息；5.13+ 优先用 /auth-v2/.../accounts/list 取 uid。"""
     from admin import wb_login_cloud as cloud
     reg = cloud.register_cloud_account(sess.client, cred, HOST, sess._headers)
-    account = cloud.fetch_plugin_account(sess.client, cred, HOST, sess._headers)
-    if not account.get("uid"):
-        account = cloud.fetch_console_account(sess.client, cred, HOST, sess._headers) or account
+    account = cloud.fetch_best_account(sess.client, cred, HOST, sess._headers)
     if not account.get("uid"):
         detail = reg.get("message") or reg.get("error") or ""
         raise WbLoginError(
             f"WorkBuddy 账号初始化未完成（注册接口 HTTP {reg.get('status')} {detail}）".strip()
             + "，请稍后重试或更换手机号", step="account_register",
             reason="account_register_failed", upstream=reg.get("body"))
+    mobile = str(getattr(sess, "mobile", "") or "")
+    if not account.get("phoneNumber") and len(mobile) >= 7:
+        account["phoneNumber"] = mobile[:3] + "****" + mobile[-4:]
     return account
 
 
@@ -1170,24 +1166,15 @@ def build_credential_from_token(token: dict) -> tuple[str, dict]:
     返回 `(credential_json, meta)`；自检不过则抛 `WbLoginError`。
     """
     # 用同一个「零 cookie」思路取账号信息：只需要 Bearer 令牌
-    domain = token.get("domain") or urllib.parse.urlparse(HOST).netloc
     account: dict = {}
     try:
+        from admin import wb_login_cloud as cloud
         with httpx.Client(headers={"User-Agent": WEB_UA},
                           timeout=httpx.Timeout(HTTP_TIMEOUT, connect=HTTP_CONNECT_TIMEOUT,
                                                 pool=HTTP_CONNECT_TIMEOUT)) as c:
-            r = c.get(
-                f"{HOST}/v2/plugin/accounts",
-                headers={"Accept": "application/json, text/plain, */*",
-                         "Authorization": "Bearer " + str(token["accessToken"]),
-                         "X-Domain": domain,
-                         "X-No-User-Id": "true",
-                         "X-No-Enterprise-Id": "true",
-                         "X-No-Department-Info": "true"})
-            obj = _upstream_json(r)
-            if obj.get("code") == 0:
-                accts = ((obj.get("data") or {}).get("accounts")) or []
-                account = accts[0] if accts else {}
+            account = cloud.fetch_best_account(
+                c, token, HOST,
+                lambda extra: {"Accept": "application/json, text/plain, */*", **extra})
     except Exception as e:
         _logger.warning("wb_login: 取账号信息失败（继续用 token 里的信息）：%s", e)
 

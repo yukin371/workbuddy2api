@@ -289,23 +289,15 @@ class AccountSession:
     def fetch_account_profile(self) -> dict:
         """用**上游**取这个凭证对应的真实账号信息（uid / 昵称 / 手机号）。
 
-        用途：验证上传的凭证是不是伪造的。
-
-        `validate_credential` 只能证明「JWT 结构完整、字段齐全」——
-        这些字段全都可以手编（签名不验），所以必须让**上游**来回答
-        「这个令牌到底属于谁」。拿到真实 uid 后与凭证里声明的 uid 比对，
-        就能挡住「拿一份真凭证、把 account.uid 改成别的号」这种拼接伪造。
-
-        打的是 `/v2/plugin/accounts`。**实测确认**：该端点返回的账号完全由
-        Bearer 令牌决定 —— 把 `X-User-Id` 改空、改成别的 uid，返回的仍是
-        令牌自己的账号。所以它天然是可信的「令牌归属」来源，
-        而不是「按我们声明的 uid 去查」（那样验证就失去意义了）。
+        用途：验证上传的凭证是不是伪造的。打 5.13+ 的
+        `/auth-v2/realms/copilot/accounts/list`：返回账号完全由 Bearer 令牌决定，
+        与声明 uid 无关，拿到真实 uid 后可与凭证里的 account.uid 交叉比对。
         """
-        data = self.cm._request_backend("GET", "/v2/plugin/accounts")
-        accounts = ((data.get("data") or {}).get("accounts")) or []
-        if not accounts:
+        from admin.wb_login_cloud import account_from_auth_list
+        data = self.cm._request_backend("GET", "/auth-v2/realms/copilot/accounts/list")
+        acc = account_from_auth_list(data.get("data") or {})
+        if not acc.get("uid"):
             return {}
-        acc = accounts[0] or {}
         return {
             "uid": acc.get("uid") or "",
             "nickname": acc.get("nickname") or "",

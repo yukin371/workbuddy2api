@@ -1,16 +1,18 @@
 """登录收尾：为新凭证完成 WorkBuddy 云账号注册并补齐账号信息。
 
 现象：新手机号经 OneID 建号、换到 plugin 凭证后，
-`GET /v2/plugin/accounts` 返回 403（APISIX 的 HTML 错误页），
+`GET /v2/plugin/accounts` 返回 403 `code=10000 enterprise not found`（新号不再有旧版企业记录），
 登录在「拉账号信息」一步失败。
 原因：OneID 个人账号只是统一账号，WorkBuddy 云侧还没有它的用户记录。
 官方网页端在拿到登录态后会调用 `GET /auth-v2/realms/copilot/user/register`
-（`Authorization: Bearer <accessToken>`）建档；之后账号接口才正常返回。
+（`Authorization: Bearer <accessToken>`）建档；之后 `accounts/list` 才返回账号。
 
-本模块只做三件事，全部失败时返回空结构而不抛错，由调用方决定如何提示：
+WorkBuddy 5.13+ 客户端改用 `/auth-v2/realms/copilot/accounts/list` 获取账号，
+本模块按新接口优先、旧接口兜底的顺序取 uid / 昵称：
   1. `register_cloud_account`：云账号注册（新号建档；老号返回 already_registered）；
-  2. `fetch_plugin_account`：拉取插件账号信息（uid / 昵称 / 手机号）；
-  3. `fetch_console_account`：兜底从 `/console/accounts` 取个人账号基础信息。
+  2. `fetch_auth_list_account`：5.13+ 账号列表（含 uid / enterpriseId / member 资料）；
+  3. `fetch_plugin_account`：旧 `/v2/plugin/accounts` 兜底；
+  4. `fetch_console_account`：最后兜底 `/console/accounts`。
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ import urllib.parse
 log = logging.getLogger("admin.wb_login")
 
 REGISTER_PATH = "/auth-v2/realms/copilot/user/register"
+AUTH_ACCOUNTS_LIST_PATH = "/auth-v2/realms/copilot/accounts/list"
 PLUGIN_ACCOUNTS_PATH = "/v2/plugin/accounts"
 CONSOLE_ACCOUNTS_PATH = "/console/accounts"
 
@@ -68,6 +71,70 @@ def register_cloud_account(client, credential: dict, host: str, headers_fn) -> d
             "message": msg, "body": obj or None}
 
 
+def account_from_auth_list(data: dict) -> dict:
+    """把 5.13+ `/accounts/list` 的 data 归一成旧账号 dict（含 uid/昵称）。"""
+    if not isinstance(data, dict):
+        return {}
+    rows = [a for a in (data.get("accounts") or [])
+            if isinstance(a, dict) and str(a.get("uid") or "").strip()]
+    if not rows:
+        return {}
+    current = data.get("current") if isinstance(data.get("current"), dict) else {}
+    cur_uid = str(current.get("uid") or "")
+    acc = next((a for a in rows if str(a.get("uid")) == cur_uid), rows[0])
+    ent = acc.get("enterprise") if isinstance(acc.get("enterprise"), dict) else {}
+    member = acc.get("member") if isinstance(acc.get("member"), dict) else {}
+    wb = acc.get("wb") if isinstance(acc.get("wb"), dict) else {}
+    enterprise_id = str(acc.get("enterpriseId") or "")
+    personal = (str(acc.get("accountType") or "").lower() == "personal"
+                or enterprise_id == "personal")
+    oneid = str(ent.get("oneidAccountId") or "")
+    return {
+        "uid": str(acc.get("uid")),
+        "nickname": str(member.get("name") or ent.get("name") or "").strip(),
+        "avatarUrl": str(member.get("avatar") or ent.get("logoUrl") or ""),
+        "uin": "",
+        "type": "personal" if personal else "enterprise",
+        "accountType": "personal" if personal else str(acc.get("accountType") or "enterprise"),
+        "enterpriseId": "" if personal or enterprise_id == "personal" else enterprise_id,
+        "enterpriseName": "" if personal else str(ent.get("name") or ""),
+        "oneidAccountId": "" if oneid == "personal" else oneid,
+        "uniqueUserId": str(member.get("unionKey") or ""),
+        "pluginEnabled": bool(wb.get("pluginEnabled", True)),
+        "isCreator": bool(wb.get("isCreator", False)),
+        "isAdmin": bool(wb.get("isAdmin", False)),
+        "isCurrentOneIdPersonal": personal,
+        "isFirstLogin": False,
+        "sso": {"domain": "", "domainModifiedTimes": 0},
+        "deployStatus": {"statusCode": 0, "statusMsg": "", "detailMsg": ""},
+    }
+
+
+def fetch_auth_list_account(client, credential: dict, host: str, headers_fn) -> dict:
+    """5.13+ `GET /auth-v2/realms/copilot/accounts/list`（失败返回 {}）。"""
+    headers = _auth_headers(headers_fn, credential, host, {
+        "Accept": "application/json, text/plain, */*",
+        "X-No-User-Id": "true",
+        "X-No-Enterprise-Id": "true",
+        "X-No-Department-Info": "true",
+    })
+    try:
+        r = client.get(host + AUTH_ACCOUNTS_LIST_PATH, headers=headers)
+    except Exception as exc:
+        log.warning("wb_login: 拉取新版账号列表失败：%s", exc)
+        return {}
+    obj = _json(r)
+    if obj is None:
+        log.warning("wb_login: 新版账号列表返回非 JSON status=%s body=%s",
+                    r.status_code, r.text[:120])
+        return {}
+    if r.status_code >= 400 or obj.get("code") not in (0, None):
+        log.warning("wb_login: 新版账号列表返回 status=%s code=%s msg=%s",
+                    r.status_code, obj.get("code"), obj.get("msg"))
+        return {}
+    return account_from_auth_list(obj.get("data") or {})
+
+
 def fetch_plugin_account(client, credential: dict, host: str, headers_fn) -> dict:
     """`GET /v2/plugin/accounts`：403/非 JSON/业务失败都返回 `{}`（不炸登录流程）。"""
     headers = _auth_headers(headers_fn, credential, host, {
@@ -106,3 +173,12 @@ def fetch_console_account(client, credential: dict, host: str, headers_fn) -> di
     personal = [a for a in accounts
                 if str(a.get("type") or "").lower() in ("personal", "2")]
     return (personal or accounts or [{}])[0]
+
+
+def fetch_best_account(client, credential: dict, host: str, headers_fn) -> dict:
+    """按新版账号列表 → 旧 plugin 接口 → console 接口顺序取第一个有 uid 的账号。"""
+    for fetch in (fetch_auth_list_account, fetch_plugin_account, fetch_console_account):
+        account = fetch(client, credential, host, headers_fn)
+        if account.get("uid"):
+            return account
+    return {}
