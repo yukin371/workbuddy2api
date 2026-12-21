@@ -23,6 +23,7 @@ log = logging.getLogger("admin.wb_login")
 
 REGISTER_PATH = "/auth-v2/realms/copilot/user/register"
 AUTH_ACCOUNTS_LIST_PATH = "/auth-v2/realms/copilot/accounts/list"
+LOGIN_ENTERPRISE_PATH = "/console/login/enterprise"
 PLUGIN_ACCOUNTS_PATH = "/v2/plugin/accounts"
 CONSOLE_ACCOUNTS_PATH = "/console/accounts"
 
@@ -46,6 +47,44 @@ def _auth_headers(headers_fn, credential: dict, host: str, extra: dict | None = 
     }
     h.update(extra or {})
     return headers_fn(h)
+
+
+def login_enterprise(client, state: str, host: str, headers_fn,
+                     platform: str = "workbuddy") -> dict:
+    """POST `/console/login/enterprise?state=` 绑定个人/企业上下文。
+
+    官方 Web 登录在换取 plugin token 前必做这一步（无 enterpriseId 即个人版）。
+    缺少时 `/v2/plugin/auth/token` 发的是 `token_source=oneid_login` 令牌，
+    新账号接口会报 `10000 enterprise not found`；完成本步后令牌带企业上下文。
+    """
+    extra = {"X-Domain": urllib.parse.urlparse(host).netloc,
+             "X-Product-Code": platform}
+    try:
+        from admin.turing_token import get_device_token
+        token = get_device_token()
+        if token:
+            extra["X-Device-Token"] = token
+    except Exception:
+        pass
+    try:
+        r = client.post(host + LOGIN_ENTERPRISE_PATH,
+                        params={"state": state}, headers=headers_fn(extra),
+                        follow_redirects=True)
+    except Exception as exc:
+        log.warning("wb_login: 绑定账号上下文请求失败：%s", exc)
+        return {"ok": False, "status": 0, "error": str(exc), "body": None}
+    parsed = _json(r)
+    obj = parsed or {}
+    code = obj.get("code")
+    ok = parsed is not None and r.status_code < 400 and code in (0, None)
+    msg = str(obj.get("msg") or obj.get("error") or "")
+    if ok:
+        log.info("wb_login: 账号上下文已绑定 status=%s code=%s", r.status_code, code)
+    else:
+        log.warning("wb_login: 绑定账号上下文未成功 status=%s body=%s",
+                    r.status_code, r.text[:200])
+    return {"ok": ok, "status": r.status_code, "code": code,
+            "message": msg, "body": obj or None}
 
 
 def register_cloud_account(client, credential: dict, host: str, headers_fn) -> dict:

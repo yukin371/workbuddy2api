@@ -335,7 +335,8 @@ class PhoneLoginSession:
         h.update(extra or {})
         return h
 
-    def _follow(self, url: str, referer: str, max_hops: int = MAX_HOPS) -> httpx.Response:
+    def _follow(self, url: str, referer: str, max_hops: int = MAX_HOPS,
+                extra_headers: dict | None = None) -> httpx.Response:
         """跟随重定向链，只在本域白名单内跳。
 
         上游会把我们依次甩到 keycloak → OneID → console，全程都在
@@ -344,9 +345,8 @@ class PhoneLoginSession:
         cur, ref = url, referer
         resp = None
         for _ in range(max_hops):
-            resp = self.client.get(
-                cur, headers=self._headers({"Accept": "text/html,application/json,*/*"},
-                                           referer=ref))
+            headers = {"Accept": "text/html,application/json,*/*", **(extra_headers or {})}
+            resp = self.client.get(cur, headers=self._headers(headers, referer=ref))
             loc = resp.headers.get("location")
             if resp.status_code not in (301, 302, 303, 307, 308) or not loc:
                 return resp
@@ -710,16 +710,24 @@ def _exchange_code_for_session(sess: PhoneLoginSession, code: str) -> None:
 
 
 def _bind_device_state(sess: PhoneLoginSession) -> None:
-    """第 10 步（收尾）：让 console 会话认领设备 state。
-
-    不做这一步的话，最后 `/v2/plugin/auth/token` 会一直回 `11217 login ing...`。
-    """
+    """让 console 会话认领设备 state（否则 plugin token 一直 11217）。"""
     domain = urllib.parse.urlparse(HOST).netloc
     sess._follow(
         f"{HOST}/console/auth/login?platform=workbuddy"
         f"&state={urllib.parse.quote(sess.plugin_state)}&domain={domain}",
         referer=HOST + "/",
+        extra_headers={"X-Domain": domain},
     )
+
+
+def _login_enterprise(sess: PhoneLoginSession) -> None:
+    """绑定个人/企业上下文；缺失会得到 oneid_login 令牌并导致账号接口 10000。"""
+    from admin import wb_login_cloud as cloud
+    res = cloud.login_enterprise(sess.client, sess.plugin_state, HOST, sess._headers)
+    if not res.get("ok"):
+        raise WbLoginError(
+            f"绑定账号上下文失败：{res.get('message') or res.get('status')}",
+            step="login_enterprise", upstream=res.get("body"))
 
 
 def _fetch_credential(sess: PhoneLoginSession) -> dict:
@@ -820,6 +828,7 @@ def _verify_sms_locked(sess: PhoneLoginSession, code: str) -> dict:
     # 9-10) 用 code 完成 broker 登录并绑定设备 state
     _exchange_code_for_session(sess, oneid_code)
     _bind_device_state(sess)
+    _login_enterprise(sess)
 
     # 11) 换取凭证
     cred = _fetch_credential(sess)
