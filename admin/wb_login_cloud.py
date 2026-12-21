@@ -78,13 +78,39 @@ def login_enterprise(client, state: str, host: str, headers_fn,
     code = obj.get("code")
     ok = parsed is not None and r.status_code < 400 and code in (0, None)
     msg = str(obj.get("msg") or obj.get("error") or "")
-    if ok:
-        log.info("wb_login: 账号上下文已绑定 status=%s code=%s", r.status_code, code)
-    else:
+    if not ok:
         log.warning("wb_login: 绑定账号上下文未成功 status=%s body=%s",
                     r.status_code, r.text[:200])
-    return {"ok": ok, "status": r.status_code, "code": code,
-            "message": msg, "body": obj or None}
+        return {"ok": False, "status": r.status_code, "code": code,
+                "message": msg, "body": obj or None}
+    return switch_login_account(client, host, headers_fn)
+
+
+def switch_login_account(client, host: str, headers_fn,
+                         enterprise_id: str = "") -> dict:
+    """POST `/console/account/switch`：把 console 会话切到目标账号/企业上下文。
+
+    只调 `/console/login/enterprise` 拿到的仍是 `token_source=oneid_login`
+    令牌；官方网页在选账号后会再切一次会话，令牌才是
+    `token_source=enterprise_switch`，新版账号接口才不再报 10000。
+    """
+    domain = urllib.parse.urlparse(host).netloc
+    body = {"target_enterprise_id": enterprise_id} if enterprise_id else {}
+    headers = headers_fn({"Content-Type": "application/json", "X-Domain": domain})
+    try:
+        r = client.post(host + "/console/account/switch", json=body, headers=headers)
+    except Exception as exc:
+        log.warning("wb_login: 切换账号上下文请求失败：%s", exc)
+        return {"ok": False, "status": 0, "error": str(exc), "body": None}
+    obj = _json(r) or {}
+    data = obj.get("data") if isinstance(obj.get("data"), dict) else {}
+    ok = (r.status_code < 400 and obj.get("code") in (0, None)
+          and data.get("switched") is True)
+    if not ok:
+        log.warning("wb_login: 切换账号上下文未成功 status=%s body=%s",
+                    r.status_code, r.text[:200])
+    return {"ok": ok, "status": r.status_code, "code": obj.get("code"),
+            "message": str(obj.get("msg") or ""), "body": obj or None}
 
 
 def register_cloud_account(client, credential: dict, host: str, headers_fn) -> dict:
