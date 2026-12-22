@@ -170,15 +170,23 @@ def run_now(sid: int, _: bool = Depends(require_admin), db: Session = Depends(ge
         return {"id": s.id, "result": start_growth_plan(s, db)}
     try:
         _run = run_task(s.task, db, s)
+        from admin.scheduler import _defer_no_account
+        _run = _defer_no_account(_run, s.task, db, now)
         s.last_result = _dump_result(_run)
     except Exception as e:
         # 手动执行失败同样要落库，否则界面还显示上一次的成功结果，
         # 用户会以为这次也成功了。
         _run = {"ok": False, "error": str(e)}
+        from admin.scheduler import _defer_no_account
+        _run = _defer_no_account(_run, s.task, db, now)
         s.last_result = _dump_result(_run)
     s.last_run_at = now
-    s.next_run_at = (now + timedelta(minutes=1) if s.task == "keepalive_tokens"
-                     and _run.get("retry_pending") else next_run_at(s, now))
+    if _run.get("no_account"):
+        s.next_run_at = now + timedelta(minutes=_run.get("retry_in_minutes") or 15)
+    elif s.task == "keepalive_tokens" and _run.get("retry_pending"):
+        s.next_run_at = now + timedelta(minutes=1)
+    else:
+        s.next_run_at = next_run_at(s, now)
     db.commit()
     return {"id": s.id, "result": _run}
 

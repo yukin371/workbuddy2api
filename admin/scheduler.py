@@ -14,7 +14,7 @@ import time
 from datetime import datetime, timedelta
 
 from admin.db import SessionLocal
-from admin.models import Schedule
+from admin.models import Account, Schedule
 from admin.config import settings
 from admin import maintenance
 from admin.schedule_timing import timing_of, next_run_at
@@ -78,6 +78,63 @@ def _dump_result(result: dict) -> str:
     text = json.dumps(slim, ensure_ascii=False)
     return text if len(text) <= _RESULT_LIMIT else text[:_RESULT_LIMIT - 40] + '"}'
 
+
+
+#: 没有任何 active 账号时，自动任务不按整天/整周期干等，而是短间隔重试。
+#: 否则昨天夜间令牌失效导致任务失败后，今天重登成功也要等到明天的计划时刻。
+_NO_ACCOUNT_RETRY_MINUTES = 15
+_NO_ACCOUNT_MARKERS = ("没有可用账号", "无可用账号", "没有活跃账号", "暂无可用账号")
+_ACCOUNT_TASKS = {
+    "refresh_balances", "refresh_credits", "sync_models", "daily_checkin",
+    "claim_benefits", "refresh_growth_tasks", "run_growth_tasks",
+    "run_growth_plan", "keepalive_tokens",
+}
+
+
+def _defer_no_account(result: dict, task: str, db, now: datetime) -> dict:
+    """识别「当前没有可用账号/活跃账号」并标记为短间隔重试（不当作永久失败）。"""
+    if not isinstance(result, dict) or result.get("no_account"):
+        return result
+    text = " ".join(str(result.get(k) or "") for k in ("error", "summary", "msg"))
+    hit = any(marker in text for marker in _NO_ACCOUNT_MARKERS)
+    if not hit and task in _ACCOUNT_TASKS:
+        # 兜底：结果里没提账号，但当前号池确实一个 active 都没有，且零处理量。
+        try:
+            active = db.query(Account).filter(Account.status == "active").count()
+        except Exception:
+            active = 1
+        if active == 0 and not any(
+                isinstance(result.get(k), int) and result.get(k) > 0
+                for k in ("total", "refreshed", "accounts", "processed", "claimed")):
+            hit = True
+    if not hit:
+        return result
+    tagged = dict(result)
+    tagged["no_account"] = True
+    tagged["retry_in_minutes"] = _NO_ACCOUNT_RETRY_MINUTES
+    tagged["summary"] = (f"暂无可用账号，{_NO_ACCOUNT_RETRY_MINUTES} 分钟后自动重试"
+                         "（账号重新登录或启用后立即恢复）")
+    return tagged
+
+
+def wake_no_account_tasks(db) -> list[int]:
+    """账号重新登录/启用后，把因「没有可用账号」而延后的任务立刻唤醒。"""
+    now = datetime.utcnow()
+    woke: list[int] = []
+    for s in db.query(Schedule).filter(Schedule.enabled == 1).all():
+        if not s.last_result:
+            continue
+        try:
+            obj = json.loads(s.last_result)
+        except Exception:
+            continue
+        if isinstance(obj, dict) and obj.get("no_account"):
+            if s.next_run_at is None or s.next_run_at > now:
+                s.next_run_at = now
+                woke.append(s.id)
+    if woke:
+        db.commit()
+    return woke
 
 
 def run_task(task: str, db, schedule: "Schedule | None" = None) -> dict:
@@ -768,22 +825,33 @@ def _run_one(s: Schedule, db, now: datetime):
             db.commit()
             return
         # 到期（可能已经迟到）→ 照常执行；执行后把 next 排到下一个计划时刻
-        result = run_task(s.task, db, s)
+        result = _defer_no_account(run_task(s.task, db, s), s.task, db, now)
         s.last_result = _dump_result(result)
         s.last_run_at = now
-        s.next_run_at = now + timedelta(minutes=1) if result.get("retry_pending") else _next_keepalive_at(now)
+        if result.get("no_account"):
+            s.next_run_at = now + timedelta(minutes=_NO_ACCOUNT_RETRY_MINUTES)
+        elif result.get("retry_pending"):
+            s.next_run_at = now + timedelta(minutes=1)
+        else:
+            s.next_run_at = _next_keepalive_at(now)
         db.commit()
         return
     result = {}
     try:
         result = run_task(s.task, db, s)
+        result = _defer_no_account(result, s.task, db, now)
         s.last_result = _dump_result(result)
     except Exception as e:  # 单个任务失败不影响调度循环
-        s.last_result = json.dumps(
-            {"ok": False, "error": _short_error(e)}, ensure_ascii=False)[:2000]
+        result = {"ok": False, "error": _short_error(e)}
+        result = _defer_no_account(result, s.task, db, now)
+        s.last_result = _dump_result(result)
     s.last_run_at = now
-    s.next_run_at = (now + timedelta(minutes=1) if s.task == "keepalive_tokens"
-                     and result.get("retry_pending") else next_run_at(s, now))
+    if result.get("no_account"):
+        s.next_run_at = now + timedelta(minutes=_NO_ACCOUNT_RETRY_MINUTES)
+    elif s.task == "keepalive_tokens" and result.get("retry_pending"):
+        s.next_run_at = now + timedelta(minutes=1)
+    else:
+        s.next_run_at = next_run_at(s, now)
     db.commit()
 
 

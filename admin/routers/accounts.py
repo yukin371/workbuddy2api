@@ -759,6 +759,11 @@ def reauthenticate_account(acc_id: int, body: AccountIn,
     profile, balance = _verify_credential_live_or_400(credential)
     acc = _reauthenticate_account(db, acc_id, credential, profile, balance)
     db.commit()
+    try:
+        from admin.scheduler import wake_no_account_tasks
+        wake_no_account_tasks(db)
+    except Exception:
+        pass
     return {"ok": True, "id": acc.id, "message": "凭证已更新，原账号 ID、排序、Key 绑定及历史记录已保留"}
 
 
@@ -1648,6 +1653,12 @@ def patch_account(
         if acc.status == 'disabled' and acc.cool_kind == 'session_dead':
             acc.cool_kind = 'manual_disabled'
     db.commit()
+    if acc.status == "active":
+        try:
+            from admin.scheduler import wake_no_account_tasks
+            wake_no_account_tasks(db)
+        except Exception:
+            pass
     return {"id": acc.id, "ok": True}
 
 

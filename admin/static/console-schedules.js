@@ -37,6 +37,11 @@ function scheduleResultSummary(s){
     return `<span class="text-amber-600" title="历史结果格式已不可解析">
       <i class="fa-solid fa-triangle-exclamation mr-1"></i>历史结果（旧格式，点详情查看）</span>`;
   }
+  if(obj.no_account){
+    const detail = obj.error || obj.msg || "";
+    return `<span class="text-amber-600" title="${esc(String(detail))}">
+      <i class="fa-solid fa-clock mr-1"></i>${esc(String(obj.summary || "暂无可用账号，稍后自动重试"))}</span>`;
+  }
   if(obj.error) return `<span class="text-red-500">失败：${esc(String(obj.error))}</span>`;
   if(obj.skipped) return `<span class="text-slate-500">已跳过：${esc(String(obj.skipped))}</span>`;
 

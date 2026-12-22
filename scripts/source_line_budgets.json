@@ -11,12 +11,12 @@
     "admin/models.py": 307,
     "admin/pool.py": 987,
     "admin/request_metrics.py": 430,
-    "admin/routers/accounts.py": 1666,
+    "admin/routers/accounts.py": 1680,
     "admin/routers/app_source.py": 394,
     "admin/routers/credits.py": 363,
     "admin/routers/growth.py": 762,
     "admin/routers/growth_center.py": 328,
-    "admin/routers/login.py": 805,
+    "admin/routers/login.py": 815,
     "admin/routers/logs.py": 716,
     "admin/routers/models.py": 552,
     "admin/routers/proxy.py": 3315,
@@ -24,7 +24,7 @@
     "admin/routers/stats.py": 321,
     "admin/routers/sync.py": 385,
     "admin/routers/wd_native.py": 645,
-    "admin/scheduler.py": 1154,
+    "admin/scheduler.py": 1230,
     "admin/server.py": 467,
     "admin/static/console-accounts.js": 1270,
     "admin/static/console-core.js": 622,
@@ -34,7 +34,7 @@
     "admin/static/console-logs.js": 621,
     "admin/static/console-page.css": 668,
     "admin/static/console-phone.js": 350,
-    "admin/static/console-schedules.js": 347,
+    "admin/static/console-schedules.js": 360,
     "admin/static/console-sync-client.js": 565,
     "admin/static/console.css": 434,
     "admin/static/index.html": 890,
@@ -60,6 +60,7 @@
     "tests/test_updater.py": 322,
     "scripts/check_wb_login_accounts.py": 330,
     "admin/webdav_sync.py": 380,
-    "admin/wb_login_cloud.py": 335
+    "admin/wb_login_cloud.py": 335,
+    "admin/routers/schedules.py": 215
   }
 }

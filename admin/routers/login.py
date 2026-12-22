@@ -617,6 +617,14 @@ def _schedule_post_login_automation(account_id: int, name: str) -> None:
     """Persist and queue onboarding without blocking the login response."""
     from admin.post_login import enqueue_resources
     enqueue_resources(account_id)
+    try:
+        # 账号恢复可用后，立刻唤醒此前因「没有可用账号」被延后的自动任务。
+        from admin.db import SessionLocal
+        from admin.scheduler import wake_no_account_tasks
+        with SessionLocal() as _sched_db:
+            wake_no_account_tasks(_sched_db)
+    except Exception:
+        pass
     if not POST_LOGIN_AUTOMATION:
         return
     try:
