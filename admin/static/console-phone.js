@@ -150,7 +150,6 @@ async function plStart(){
   plSave();
   return data.sid;
 }
-
 function plStartCountdown(sec){
   _plRetryUntil = Date.now() + Math.max(0, sec) * 1000;
   const btn = $("#plResendBtn");
@@ -172,7 +171,9 @@ function plStartCountdown(sec){
   if (_plCountdown > 0) _plTimer = setInterval(tick, 1000);
   plSave();
 }
-
+function plEnsureSendable(){
+  const off = _plBusy || _plRestoring || Date.now() < _plRetryUntil; [['#plSendBtn','获取验证码'], ['#plResendBtn','重新获取']].forEach(([s, t]) => { const b = $(s); if (b) { b.disabled = off; if (!off) b.textContent = t; } })
+}
 async function plSend(){
   if (_plBusy || _plRestoring || Date.now() < _plRetryUntil) return;
   const mobile = ($("#plMobile").value || _plMobile || "").replace(/\D/g, "");
@@ -194,7 +195,10 @@ async function plSend(){
       // 会话可能已过期（超时/已消费）→ 清掉，下次点击自动重开
       if(d && d.step === "session") _plSid = "";
       toast(String(msg), "err");
-      plStartCountdown(Number(r.headers.get('Retry-After')) || 60);
+      // 仅 5xx/结果未知或 429 才锁冷却；被本地安全软件拦截或 4xx 未发出时可立即重试。
+      const st = Number(r.status || 0), retry = Number(r.headers.get('Retry-After')) || 0;
+      if (st >= 500 || (d && d.reason === 'sending_unknown')) plStartCountdown(retry || 60);
+      else if (st === 429 && retry > 0) plStartCountdown(retry); else plEnsureSendable();
       return;
     }
     _plMobile = mobile; $("#plMobile").value = "";
@@ -204,9 +208,9 @@ async function plSend(){
     plStartCountdown(data.retry_after || 60);
     setTimeout(() => { const el = $("#plCode"); if(el) el.focus(); }, 60);
   } catch(e){
+    // fetch 失败（如被卡巴斯基拦截）：验证码未发出，不进入冷却，保留会话可立即重试。
     toast(String(e.message || e), "err");
-    plStartCountdown(60);
-  } finally { _plBusy = false; }
+  } finally { _plBusy = false; plEnsureSendable(); }
 }
 
 async function plVerify(){

@@ -48,7 +48,7 @@ app.include_router(accounts.router)
 class Checks(unittest.TestCase):
     def setUp(self):
         Base.metadata.drop_all(engine)
-        self.assertTrue(init_db())
+        self.assertTrue(init_db(force=True))
         self.db = SessionLocal()
         self.addCleanup(self.db.close)
         self.client = TestClient(app)
