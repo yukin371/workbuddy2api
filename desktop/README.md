@@ -1,6 +1,6 @@
 # Windows 桌面版
 
-支持 Windows 10（1809 及以后）/ Windows 11 x64。从 Releases 下载 `WorkBuddy2API-版本-windows-x64.zip`，解压后把压缩包目录里的版本命名 EXE 与唯一一份 `_internal/` 直接放到同一安装目录（例如 `D:\workbuddy2api`），双击 `WorkBuddy2API-版本-windows-x64.exe` 即可启动本地服务并打开工作台，无需安装 Python、pip、MySQL 或 Redis，也无需填写后台用户名和密码。关闭窗口后服务继续驻留托盘，可从托盘图标重新打开或停止；开机自启（`--tray`）同样会自动启动服务但保持后台驻留。可在“版本与更新”窗口、维护页“软件版本”或托盘菜单切换**开机自启**开关：开启后写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（值为当前 EXE 路径加 `--tray`），登录 Windows 后自动在托盘启动本地服务；升级后启动托盘会自动刷新该路径。
+支持 Windows 10（1809 及以后）/ Windows 11 x64。**推荐从 Releases 下载 `WorkBuddy2API-版本-windows-x64-setup.exe` 运行安装**：默认安装到 `%LOCALAPPDATA%\Programs\WorkBuddy2API`（可自定义目录），创建开始菜单/桌面快捷方式和卸载程序，安装后可立即启动；安装目录平铺版本命名 EXE 与 `_internal/`，用户数据仍保存在 `%LOCALAPPDATA%\WorkBuddy2API`，卸载不会删除。也可下载 `WorkBuddy2API-版本-windows-x64.zip`，解压后把版本命名 EXE 与 `_internal/` 放到同一安装目录（例如 `D:\workbuddy2api`）手动运行，双击 `WorkBuddy2API-版本-windows-x64.exe` 即可启动本地服务并打开工作台，无需安装 Python、pip、MySQL 或 Redis，也无需填写后台用户名和密码。关闭窗口后服务继续驻留托盘，可从托盘图标重新打开或停止；开机自启（`--tray`）同样会自动启动服务但保持后台驻留。可在“版本与更新”窗口、维护页“软件版本”或托盘菜单切换**开机自启**开关：开启后写入当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（值为当前 EXE 路径加 `--tray`），登录 Windows 后自动在托盘启动本地服务；升级后启动托盘会自动刷新该路径。
 
 Python 运行时、项目全部 Python 依赖、网页、字体及图标都内置在安装目录的 `_internal/` 与主 EXE 中，采用 onedir 打包；安装目录始终只有当前版本命名的 EXE 和一份 `_internal/`，不会再按版本建子文件夹。桌面版自动使用 SQLite（WAL 模式）与内存限流，默认监听 `0.0.0.0:8790`，支持本机与局域网访问。后续优先使用 `config.json` 保存的端口；该端口被占用时先等待旧实例释放，仍被占用才临时改用空闲端口，且不会把临时端口写回配置，避免已绑定该端口的客户端（如 WorkBuddy 自定义模型）断连。API Keys 页可选择并复制检测到的局域网地址；本地应用自动进入工作台，远程管理页仍需要登录。
 
@@ -46,6 +46,8 @@ WorkBuddy2API-1.0.1-windows-x64.zip
 WorkBuddy2API-1.0.1-windows-x64.zip.sha256
 ```
 
+正式版 Release 同时附带面向首次安装的 `WorkBuddy2API-<版本>-windows-x64-setup.exe` 与 `.sha256`；它不参与应用内自动更新，自动更新仍只使用上面的 zip 与校验文件。
+
 zip 根目录为 `WorkBuddy2API-<版本>-windows-x64/`，包含主 EXE 与 `_internal/`。测试版本使用预发布版本号，例如 `desktop/version.json` 写 `1.16.0-beta.1`，推送 `v1.16.0-beta.1` tag，资产名为 `WorkBuddy2API-1.16.0-beta.1-windows-x64.zip`（及 `.sha256`）；发布工作流会将其标记为 prerelease，只有测试版渠道会接收。也支持 GitHub 返回的 `sha256:` asset digest。Release 没有 Windows 安装包或校验信息时仅展示说明和链接。草稿不参与更新，Release 正文按纯文本展示，不执行其中 HTML。
 
 ## 开发与发布
@@ -59,11 +61,11 @@ python -m venv .desktop-build
 .\.desktop-build\Scripts\python.exe scripts/build_desktop.py
 ```
 
-输出 `dist/WorkBuddy2API-<版本>-windows-x64/` 目录（主 EXE + `_internal/`）并压成 `dist/WorkBuddy2API-<版本>-windows-x64.zip` 与 `.zip.sha256`；若旧版本正在运行，可用 `--dist-dir dist/final` 构建到不同目录。依赖使用锁定版本，可重现当前构建；`requirements-desktop.txt` 用于更新依赖后重新生成锁文件。
+输出 `dist/WorkBuddy2API-<版本>-windows-x64/` 目录（主 EXE + `_internal/`），压成 `dist/WorkBuddy2API-<版本>-windows-x64.zip` 与 `.zip.sha256`，并同时生成 `dist/WorkBuddy2API-<版本>-windows-x64-setup.exe` 与 `.setup.exe.sha256`（需要本机或 PATH 中的 NSIS `makensis.exe`，可用 `MAKENSIS` 环境变量指定；`--no-installer` 可跳过安装包）。若旧版本正在运行，可用 `--dist-dir dist/final` 构建到不同目录。依赖使用锁定版本，可重现当前构建；`requirements-desktop.txt` 用于更新依赖后重新生成锁文件。
 
 版本唯一来源：`desktop/version.json`，图标源：`desktop/assets/app.svg`。正式版为 `x.y.z`，测试版为 `x.y.z-beta.N`（也接受 `-alpha.N` / `-rc.N`），构建脚本由 SVG 生成七种尺寸 ICO，写入 EXE 图标及文件版本信息，不携带 SVG 转换工具。
 
-修改版本号、提交代码并推送对应 tag（正式版 `vX.Y.Z`，测试版如 `vX.Y.Z-beta.N`）后，`.github/workflows/desktop-release.yml` 在 Windows 构建和验证，再上传 zip 与校验文件到 Releases；带 `-` 的 tag 会自动发布为 GitHub prerelease，仅测试渠道可见。工作流会拒绝 tag 与版本号不一致的发布。手动运行工作流只生成构建产物。Release 正文可补充面向用户的更新说明。
+修改版本号、提交代码并推送对应 tag（正式版 `vX.Y.Z`，测试版如 `vX.Y.Z-beta.N`）后，`.github/workflows/desktop-release.yml` 在 Windows 构建和验证，再上传 zip、setup.exe 及各自 `.sha256` 校验文件到 Releases；带 `-` 的 tag 会自动发布为 GitHub prerelease，仅测试渠道可见。工作流会拒绝 tag 与版本号不一致的发布。手动运行工作流只生成构建产物。Release 正文可补充面向用户的更新说明。
 
 可验证真实 PyWebView 窗口、自动进入后台与版本入口，执行后自动退出：
 

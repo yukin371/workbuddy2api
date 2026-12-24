@@ -28,7 +28,7 @@
 
 ## 首次构建环境
 
-构建机需要 64 位 Python 3.10、JDK 17、Gradle 8.11.1、Android SDK 35（含 Build Tools 35.0.0，并已接受 SDK 许可）。这是开发机工具，用户安装 EXE/APK 不需要这些构建工具。
+构建机需要 64 位 Python 3.10、JDK 17、Gradle 8.11.1、Android SDK 35（含 Build Tools 35.0.0，并已接受 SDK 许可），以及 NSIS 3.x（`makensis.exe`，用于生成 Windows `-setup.exe` 安装程序；可用 `MAKENSIS` 环境变量指定路径）。这是开发机工具，用户安装 EXE/APK 不需要这些构建工具。
 
 脚本优先使用项目的 `.desktop-build` Python；不存在时，通过 Windows `py -3.10` 启动并自动创建虚拟环境，再从清华 PyPI 镜像安装项目和桌面打包依赖。Android Python 依赖由 Chaquopy 在构建时内置，使用现有清华/Chaquopy 源；Gradle/Maven 使用项目配置的镜像。
 
@@ -47,6 +47,8 @@
 ```text
 dist/WorkBuddy2API-1.0.4-windows-x64.zip
 dist/WorkBuddy2API-1.0.4-windows-x64.zip.sha256
+dist/WorkBuddy2API-1.0.4-windows-x64-setup.exe        # Windows 安装程序（需 NSIS makensis）
+dist/WorkBuddy2API-1.0.4-windows-x64-setup.exe.sha256
 dist/WorkBuddy2API-1.0.4-windows-x64/        # 解压后的 onedir 目录（主 EXE + _internal）
 dist/android/WorkBuddy2API-1.0.4-android-arm64.apk
 dist/android/WorkBuddy2API-1.0.4-android-arm64.apk.sha256
@@ -59,7 +61,7 @@ dist/build-1.0.4.json
 
 Android 覆盖升级必须使用同一个签名。请安全备份 `build/android-signing/release.jks` 和 `signing.json`，迁移构建机时恢复它们；不要上传到 Git 或 Releases。一键脚本沿用已有签名，不会每次生成新签名。
 
-在 [本项目 Releases](https://github.com/yukin371/workbuddy2api/releases) 创建正式版本，Tag 用 `1.0.4` 或 `v1.0.4`，上传上述 **两个安装包和两个 `.sha256` 文件**，保留生成的文件名。不要发布成 Draft/Prerelease，否则稳定版更新检查会忽略它。GitHub 提供有效 SHA256 digest 时也支持直接校验，但建议同时上传校验文件。
+在 [本项目 Releases](https://github.com/yukin371/workbuddy2api/releases) 创建正式版本，Tag 用 `1.0.4` 或 `v1.0.4`，上传上述 **Windows zip、Windows setup.exe、APK 安装包及各自 `.sha256` 文件**，保留生成的文件名。不要发布成 Draft/Prerelease，否则稳定版更新检查会忽略它。GitHub 提供有效 SHA256 digest 时也支持直接校验，但建议同时上传校验文件。
 
 桌面只匹配 `windows-x64.zip`（zip 内为 `WorkBuddy2API-<版本>-windows-x64/` 目录），安卓只匹配 `android-arm64.apk`；缺少本平台包的版本仍可查看公告，但不会提示可升级。各平台独立缓存，按版本号选取最高的可用正式版本。每次启动自动检查，点击左下角版本号可再次检查和查看历史公告。Windows 应用内下载后自动解压到安装目录旁的 `_update/`、预热、安装并重启：最终安装目录平铺为版本命名的 EXE + 一份 `_internal/`，不按版本创建文件夹；安卓下载 APK 后按系统安装流程覆盖升级。
 

@@ -23,6 +23,13 @@ jobs:
           $version = (Get-Content desktop/version.json | ConvertFrom-Json).version
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw 'Tag must match desktop/version.json' }
       - run: python -m pip install -r requirements-desktop-lock.txt
+      - name: Ensure NSIS (makensis)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis.exe -ErrorAction SilentlyContinue) -and
+              -not (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) {
+            choco install nsis -y --no-progress
+          }
       - run: python -m unittest discover -s tests -p test_desktop.py -v
       - run: python scripts/build_desktop.py
       - uses: actions/upload-artifact@v4
@@ -31,6 +38,8 @@ jobs:
           path: |
             dist/*.zip
             dist/*.zip.sha256
+            dist/*-setup.exe
+            dist/*-setup.exe.sha256
   release:
     if: startsWith(github.ref, 'refs/tags/')
     needs: build

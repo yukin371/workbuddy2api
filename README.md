@@ -176,7 +176,7 @@ workbuddy2api/
 
 | 平台 | 使用方式 | 详细说明 |
 | --- | --- | --- |
-| Windows x64 | 下载 zip 更新包，把版本命名 EXE 与 `_internal/` 放到同一安装目录（如 `D:\workbuddy2api`）运行；内置 Python 与项目依赖，更新自动安装重启 | [桌面版说明](desktop/README.md) |
+| Windows x64 | 下载 `windows-x64-setup.exe` 安装（推荐，自动创建快捷方式与卸载项，数据默认在 `%LOCALAPPDATA%\WorkBuddy2API`）；也可用 zip 手动解压运行；内置 Python 与项目依赖，更新自动安装重启 | [桌面版说明](desktop/README.md) |
 | Android ARM64 | 安装 APK，在手机上独立运行后端和 SQLite | [安卓版说明](android/README.md) |
 
 本地应用无需输入后台账号密码。服务监听 `0.0.0.0`，同机使用 `127.0.0.1`，其他设备使用局域网地址；在 **API Keys → 连接地址** 选择检测到的 IP，即可复制相应 API 地址。端口冲突时客户端会选择可用端口并保存。远程浏览器访问管理页仍需要后台登录，调用 API 仍需要 Key。

@@ -14,9 +14,51 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def find_makensis() -> Path:
+    """Locate NSIS makensis.exe (PATH, MAKENSIS env var, or standard install dirs)."""
+    candidates = [os.environ.get("MAKENSIS", ""), "makensis", "makensis.exe",
+                  r"C:\Program Files (x86)\NSIS\makensis.exe",
+                  r"C:\Program Files\NSIS\makensis.exe"]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        path = Path(candidate)
+        if path.is_file():
+            return path
+        found = subprocess.run(["where", candidate], capture_output=True, text=True).stdout.strip().splitlines()
+        if found:
+            return Path(found[0].strip())
+    raise SystemExit("找不到 NSIS makensis.exe；请安装 NSIS 或设置 MAKENSIS 环境变量")
+
+
+def build_setup(version: str, folder: Path, destination: Path) -> Path:
+    """Build the Windows setup EXE from a verified onedir folder."""
+    folder = Path(folder).resolve()
+    destination = Path(destination).resolve()
+    folder_name = folder.name
+    setup = destination / f"{folder_name}-setup.exe"
+    setup.unlink(missing_ok=True)
+    setup.with_name(setup.name + ".sha256").unlink(missing_ok=True)
+    script = ROOT / "desktop" / "installer.nsi"
+    command = [str(find_makensis()),
+               f"/DVERSION={version}",
+               f"/DPAYLOAD_DIR={folder}",
+               f"/DPAYLOAD_EXE={folder_name}.exe",
+               f"/DOUT_FILE={setup}",
+               f"/DICON_FILE={ROOT / 'desktop' / 'assets' / 'app.ico'}",
+               str(script)]
+    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if result.returncode != 0 or not setup.is_file():
+        raise SystemExit("NSIS 安装器构建失败:\n" + (result.stdout + result.stderr)[-4000:])
+    digest = hashlib.sha256(setup.read_bytes()).hexdigest()
+    setup.with_name(setup.name + ".sha256").write_text(f"{digest}  {setup.name}\n", encoding="ascii")
+    return setup
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dist-dir", default="dist", help="Output folder; useful while an older EXE is running")
+    parser.add_argument("--no-installer", action="store_true", help="Skip the NSIS setup EXE")
     args = parser.parse_args()
     destination = (ROOT / args.dist_dir).resolve()
     if sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64"):
@@ -72,6 +114,9 @@ def main():
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_name(archive.name + ".sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
     print(f"Built {archive} ({archive.stat().st_size / 1048576:.1f} MB, {folder_name}/)")
+    if not args.no_installer:
+        setup = build_setup(version, folder, destination)
+        print(f"Built {setup} ({setup.stat().st_size / 1048576:.1f} MB)")
 
 
 if __name__ == "__main__":
