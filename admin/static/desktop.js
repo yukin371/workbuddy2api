@@ -178,6 +178,17 @@ window.WBDesktop = (() => {
       if (row.id !== latest?.id) history.append(releaseNotes(row));
     }
     if (!releases?.releases?.length) history.append(element('p', '暂无已发布版本。', 'wb-update-meta'));
+    if (native && releases?.rollback_versions?.length) {
+      const rollbackBox = element('div', undefined, 'wb-update-history');
+      rollbackBox.append(element('h3', '本机可回滚版本'));
+      for (const item of releases.rollback_versions) {
+        const line = element('div', undefined, 'wb-update-actions');
+        line.append(element('span', `v${item.version} · ${item.saved_at ? new Date(item.saved_at).toLocaleString() : '已保留'}`));
+        const go = button('回滚到此版本', async () => { go.disabled = true; try { const r = await pywebview.api.rollback_update(item.version); if (r?.error) throw new Error(r.error); status.textContent = '正在重启并回滚到 v' + item.version + '…'; } catch (e) { go.disabled = false; status.textContent = e.message; } });
+        line.append(go); rollbackBox.append(line);
+      }
+      dialog.append(rollbackBox);
+    }
     dialog.append(history);
     if (native) {
       const runtime = element('p', releases?.runtime || '运行环境正在准备…', 'wb-update-meta');
@@ -239,27 +250,20 @@ window.WBDesktop = (() => {
     if (window.WBReleaseNotes) return;
     try { await window.WBLazy?.releaseNotes(); } catch (_) { /* 回退为纯文本更新说明 */ }
   }
-  async function showUpdates(auto = false) {
-    startupPrompt = auto;
-    await ensureReleaseNotes();
+  async function showUpdates(auto = false) { startupPrompt = auto; await ensureReleaseNotes();
     if (!dialog) {
       dialog = element('dialog', undefined, 'wb-update-dialog');
-      dialog.setAttribute('aria-label', '版本与更新'); document.body.append(dialog);
-      dialog.addEventListener('click', e => { if (e.target === dialog) dialog.close(); });
+      dialog.setAttribute('aria-label', '版本与更新'); document.body.append(dialog); dialog.addEventListener('click', e => { if (e.target === dialog) dialog.close(); });
       dialog.addEventListener('close', () => { installRequested = false; clearInterval(poll); });
     }
     render(); if (!dialog.open) dialog.showModal();
   }
-  async function openUpdates() {
-    await showUpdates();
-    await check(false, true);
-  }
+  async function openUpdates() { await showUpdates(); await check(false, true); }
   let surfaceTimer; function syncSurface() { if (native) Promise.resolve(pywebview.api.sync_surface?.()).catch(() => {}); }
   function scheduleSurface() { clearTimeout(surfaceTimer); surfaceTimer = setTimeout(syncSurface, 80); }
   addEventListener('resize', scheduleSurface); addEventListener('focus', scheduleSurface); document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleSurface(); });
   async function initializeNative() {
-    if (initialized) return;
-    initialized = true; native = true;
+    if (initialized) return; initialized = true; native = true;
     document.documentElement.classList.add('native-window'); scheduleSurface(); setTimeout(scheduleSurface, 350);
     const controls = element('div', undefined, 'window-controls');
     for (const [action, text, label] of [['minimize','−','最小化'], ['maximize','□','最大化或还原'], ['close','×','关闭窗口']]) {
@@ -286,14 +290,10 @@ window.WBDesktop = (() => {
     }
     check(true);
   }
-  fetch('/api/app/version').then(r => r.json()).then(data => {
-    if (!releases) { releases = {...data, releases:[]}; label(); }
-  }).catch(() => {});
+  fetch('/api/app/version').then(r => r.json()).then(data => { if (!releases) { releases = {...data, releases:[]}; label(); } }).catch(() => {});
   window.addEventListener('pywebviewready', initializeNative);
   document.getElementById('sideNav').addEventListener('click', event => {
-    const item = event.target.closest('[data-tab]');
-    if (item) document.getElementById('topbarTitle').textContent = [...item.childNodes]
-      .filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join('').trim();
+    const item = event.target.closest('[data-tab]'); if (item) document.getElementById('topbarTitle').textContent = [...item.childNodes] .filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join('').trim();
   });
   if (window.pywebview?.api) initializeNative();
   return {openUpdates, retryLocal: initializeNative, checkUpdatesAtStartup: () => check(true)};

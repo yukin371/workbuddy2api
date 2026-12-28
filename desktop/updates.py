@@ -37,25 +37,47 @@ def is_beta_version(version: str) -> bool:
 
 
 def _is_beta(release: dict) -> bool:
-    if release.get("prerelease"):
-        return True
+    # The tag is authoritative for channel isolation; the GitHub prerelease
+    # flag alone must not turn a formal release into a test build.
     try:
         return Version(str(release.get("tag", "")).lstrip("vV")).is_prerelease
     except InvalidVersion:
+        return bool(release.get("prerelease"))
+
+
+def channel_allows(release: dict | None, channel: str = "stable") -> bool:
+    """Whether a release belongs to the selected channel.
+
+    Stable releases are only offered on the stable channel. Test builds must not
+    jump to a stable release merely because its version sorts higher: a beta
+    (1.14.20-beta.18) stays on the prerelease line until it explicitly switches
+    back to stable (or the user changes the channel).
+    """
+    if release is None:
         return False
+    beta = _is_beta(release)
+    if normalize_channel(channel) == "beta":
+        return beta
+    return not beta
 
 
-def newer(tag: str, current=VERSION, channel: str = "stable") -> bool:
+def newer(tag: str, current: str | None = None, channel: str = "stable") -> bool:
+    current = VERSION if current is None else current
     try:
         candidate = Version(str(tag).lstrip("vV"))
     except InvalidVersion:
         return False
-    if candidate.is_prerelease and normalize_channel(channel) != "beta":
+    normalized = normalize_channel(channel)
+    if candidate.is_prerelease and normalized != "beta":
         return False
     try:
-        return candidate > Version(current)
+        current_version = Version(str(current).lstrip("vV"))
     except InvalidVersion:
         return False
+    if normalized == "beta" and current_version.is_prerelease and not candidate.is_prerelease:
+        # A prerelease build never auto-upgrades across the stable boundary.
+        return False
+    return candidate > current_version
 
 
 def newest_release(releases) -> dict | None:
@@ -153,7 +175,7 @@ class UpdateService:
 
     def snapshot(self, channel: str | None = None) -> dict:
         channel = normalize_channel(channel or self.channel)
-        visible = [r for r in self.releases if channel == "beta" or not _is_beta(r)]
+        visible = [r for r in self.releases if channel_allows(r, channel)]
         candidates = [r for r in visible if newer(r["tag"], channel=channel) and self.matches_asset(r)]
         latest = max(candidates, key=lambda r: Version(r["tag"].lstrip("vV")), default=None)
         return {"version": VERSION, "platform": self.platform, "channel": channel,
@@ -255,8 +277,8 @@ class UpdateService:
         channel = normalize_channel(channel or self.channel)
         release = next((r for r in self.releases if r["id"] == int(release_id)), None)
         allowed = (release is not None and self.matches_asset(release) and release["installable"]
-                   and newer(release["tag"], channel=channel)
-                   and (channel == "beta" or not _is_beta(release)))
+                   and channel_allows(release, channel)
+                   and newer(release["tag"], channel=channel))
         if self.platform != "windows" or not allowed:
             raise ValueError("该版本没有可校验的 Windows 更新包")
         asset = release["asset"]
@@ -294,9 +316,10 @@ class UpdateService:
         return name[:-4] if name.endswith(".zip") else ""
 
     def extract(self, zip_path: Path, install_root: Path, folder: str | None = None,
-                progress=None) -> Path:
-        """Unpack a verified release zip into its own folder and return the EXE path."""
-        return extract_bundle(Path(zip_path), Path(install_root), folder=folder, progress=progress)
+                progress=None, staging_root: Path | None = None) -> Path:
+        """Unpack into an isolated staging folder and return the EXE path."""
+        return extract_bundle(Path(zip_path), Path(install_root), folder=folder, progress=progress,
+                             staging_root=staging_root)
 
 
 _FOLDER_RE = re.compile(r"^WorkBuddy2API-[0-9A-Za-z.\-]+-windows-x64$")
@@ -333,13 +356,14 @@ def warmup_install(exe: Path, fast: float = 6.0, attempts: int = 3) -> None:
 
 
 def extract_bundle(zip_path: Path, install_root: Path, folder: str | None = None,
-                   progress=None) -> Path:
+                   progress=None, staging_root: Path | None = None) -> Path:
     """Extract into ``install_root/_update`` (flat install staging); members must stay inside."""
     folder = str(folder or zip_path.stem)
     if not is_install_folder(folder):
         raise ValueError("更新包命名无效")
-    install_root.mkdir(parents=True, exist_ok=True)
-    temp = install_root / (STAGING_DIR_NAME + ".extracting")
+    staging = Path(staging_root) if staging_root is not None else install_root / STAGING_DIR_NAME
+    staging.mkdir(parents=True, exist_ok=True)
+    temp = staging.parent / (staging.name + ".extracting")
     shutil.rmtree(temp, ignore_errors=True)
     try:
         with zipfile.ZipFile(zip_path) as archive:
@@ -367,11 +391,10 @@ def extract_bundle(zip_path: Path, install_root: Path, folder: str | None = None
         executable = temp / f"{folder}.exe"
         if not executable.is_file() or not (temp / "_internal").is_dir():
             raise ValueError("更新包内容不完整")
-        final = install_root / STAGING_DIR_NAME
-        if final.exists():
-            shutil.rmtree(final)
-        temp.replace(final)
-        return final / executable.name
+        if (temp / "WorkBuddy2API.exe").is_file(): (temp / "_entry.exe").write_bytes((temp / "WorkBuddy2API.exe").read_bytes())
+        if staging.exists(): shutil.rmtree(staging)
+        temp.replace(staging)
+        return staging / executable.name
     except Exception:
         shutil.rmtree(temp, ignore_errors=True)
         raise

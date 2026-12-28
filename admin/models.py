@@ -7,7 +7,10 @@ from admin.db import Base
 
 
 class Account(Base):
-    """一个 WorkBuddy / CodeBuddy 登录态（.info 凭据）。"""
+    """一个上游账号登录态（WorkBuddy / CodeBuddy .info 凭据等）。
+
+    vendor 标识上游 Provider；历史数据默认 workbuddy。
+    """
 
     __tablename__ = "accounts"
     # 选号热路径索引：每次代理请求都要按 status + 余额 + 冷却扫描候选池。
@@ -20,6 +23,8 @@ class Account(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     name = Column(String(120), nullable=False, default="")
+    #: 上游 Provider 标识（workbuddy / minimax）；旧记录为空时按 workbuddy 解释。
+    vendor = Column(String(32), nullable=False, default="workbuddy")
     uid = Column(String(120), default="")
     enterprise_id = Column(String(120), default="")
     domain = Column(String(120), default="")

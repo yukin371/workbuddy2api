@@ -13,6 +13,9 @@ Unicode True
 !ifndef OUT_FILE
   !error "OUT_FILE define is required"
 !endif
+!ifndef ENTRY_EXE
+  !define ENTRY_EXE "WorkBuddy2API.exe"
+!endif
 !define KILL_OLD_PS "JABkAGkAcgAgAD0AIAAkAGUAbgB2ADoAVwBCAF8ASQBOAFMAVABBAEwATABfAEQASQBSAAoAaQBmACAAKAAkAGQAaQByACkAIAB7AAoAIAAgACQAZgB1AGwAbAAgAD0AIABbAEkATwAuAFAAYQB0AGgAXQA6ADoARwBlAHQARgB1AGwAbABQAGEAdABoACgAJABkAGkAcgApAC4AVAByAGkAbQBFAG4AZAAoACcAXABcACcAKQAuAFQAbwBMAG8AdwBlAHIASQBuAHYAYQByAGkAYQBuAHQAKAApACAAKwAgACcAXABcACcACgAgACAARwBlAHQALQBDAGkAbQBJAG4AcwB0AGEAbgBjAGUAIABXAGkAbgAzADIAXwBQAHIAbwBjAGUAcwBzACAALQBFAHIAcgBvAHIAQQBjAHQAaQBvAG4AIABTAGkAbABlAG4AdABsAHkAQwBvAG4AdABpAG4AdQBlACAAfAAKACAAIAAgACAAVwBoAGUAcgBlAC0ATwBiAGoAZQBjAHQAIAB7ACAAJABfAC4ARQB4AGUAYwB1AHQAYQBiAGwAZQBQAGEAdABoACAALQBhAG4AZAAgACQAXwAuAEUAeABlAGMAdQB0AGEAYgBsAGUAUABhAHQAaAAuAFQAbwBMAG8AdwBlAHIASQBuAHYAYQByAGkAYQBuAHQAKAApAC4AUwB0AGEAcgB0AHMAVwBpAHQAaAAoACQAZgB1AGwAbAApACAAfQAgAHwACgAgACAAIAAgAEYAbwByAEUAYQBjAGgALQBPAGIAagBlAGMAdAAgAHsAIABTAHQAbwBwAC0AUAByAG8AYwBlAHMAcwAgAC0ASQBkACAAJABfAC4AUAByAG8AYwBlAHMAcwBJAGQAIAAtAEYAbwByAGMAZQAgAC0ARQByAHIAbwByAEEAYwB0AGkAbwBuACAAUwBpAGwAZQBuAHQAbAB5AEMAbwBuAHQAaQBuAHUAZQAgAH0ACgB9AAoA"
 
 Name "WorkBuddy2API"
@@ -32,7 +35,7 @@ ShowUninstDetails show
   !define MUI_ICON "${ICON_FILE}"
   !define MUI_UNICON "${ICON_FILE}"
 !endif
-!define MUI_FINISHPAGE_RUN "$INSTDIR\${PAYLOAD_EXE}"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${ENTRY_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "立即运行 WorkBuddy2API"
 !define MUI_FINISHPAGE_SHOWREADME ""
 !define MUI_FINISHPAGE_LINK "打开项目主页"
@@ -68,11 +71,15 @@ Section "WorkBuddy2API" SecMain
   SectionIn RO
   !insertmacro StopRunning
   SetOutPath "$INSTDIR"
-  File "${PAYLOAD_DIR}\*.*"
+  CreateDirectory "$INSTDIR\_releases"
+  SetOutPath "$INSTDIR\_releases"
+  File "${PAYLOAD_DIR}\${PAYLOAD_EXE}"
+  SetOutPath "$INSTDIR"
+  File "${PAYLOAD_DIR}\${ENTRY_EXE}"
   File /r "${PAYLOAD_DIR}\_internal"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateDirectory "$SMPROGRAMS\WorkBuddy2API"
-  CreateShortcut "$SMPROGRAMS\WorkBuddy2API\WorkBuddy2API.lnk" "$INSTDIR\${PAYLOAD_EXE}" "" "$INSTDIR\${PAYLOAD_EXE}" 0
+  CreateShortcut "$SMPROGRAMS\WorkBuddy2API\WorkBuddy2API.lnk" "$INSTDIR\${ENTRY_EXE}" "" "$INSTDIR\${ENTRY_EXE}" 0
   CreateShortcut "$SMPROGRAMS\WorkBuddy2API\卸载 WorkBuddy2API.lnk" "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\WorkBuddy2API" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\WorkBuddy2API" "Version" "${VERSION}"
@@ -80,14 +87,14 @@ Section "WorkBuddy2API" SecMain
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WorkBuddy2API" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WorkBuddy2API" "Publisher" "WorkBuddy2API"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WorkBuddy2API" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WorkBuddy2API" "DisplayIcon" "$INSTDIR\${PAYLOAD_EXE}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WorkBuddy2API" "DisplayIcon" "$INSTDIR\${ENTRY_EXE}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WorkBuddy2API" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WorkBuddy2API" "NoModify" 1
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\WorkBuddy2API" "NoRepair" 1
 SectionEnd
 
 Section "Desktop shortcut" SecDesktop
-  CreateShortcut "$DESKTOP\WorkBuddy2API.lnk" "$INSTDIR\${PAYLOAD_EXE}" "" "$INSTDIR\${PAYLOAD_EXE}" 0
+  CreateShortcut "$DESKTOP\WorkBuddy2API.lnk" "$INSTDIR\${ENTRY_EXE}" "" "$INSTDIR\${ENTRY_EXE}" 0
 SectionEnd
 
 LangString DESC_SecMain ${LANG_SIMPCHINESE} "WorkBuddy2API 主程序与运行文件。"
@@ -108,6 +115,9 @@ Section "Uninstall"
   Delete "$DESKTOP\WorkBuddy2API.lnk"
   RMDir /r "$INSTDIR\_internal"
   RMDir /r "$INSTDIR\_update"
+  Delete "$INSTDIR\WorkBuddy2API.exe"
+  RMDir /r "$INSTDIR\_releases"
+  RMDir /r "$INSTDIR\_internal.previous"
   Delete "$INSTDIR\WorkBuddy2API-*-windows-x64.exe"
   Delete "$INSTDIR\WorkBuddy2API-*-windows-x64.exe.sha256"
   Delete "$INSTDIR\desktop.lock"

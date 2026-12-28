@@ -55,6 +55,9 @@ class Bridge:
     def apply_update(self):
         return self._controller.apply_update()
 
+    def rollback_update(self, version):
+        return self._controller.rollback_update(version)
+
     def surface_info(self):
         from desktop.surface import surface_info
 

@@ -149,6 +149,7 @@ def init_db(force: bool = False) -> bool:
         _ensure_column("usage_logs", "diagnostic_json", "TEXT", "NULL")
 
         # 迁移：给 accounts 表加稳定性状态机字段
+        _ensure_column("accounts", "vendor", "VARCHAR(32)", "DEFAULT 'workbuddy'")
         _ensure_column("accounts", "err_count", "INT", "DEFAULT 0")
         _ensure_column("accounts", "cool_until", "DATETIME", "NULL")
         _ensure_column("accounts", "cool_kind", "VARCHAR(16)", "DEFAULT ''")

@@ -7,6 +7,7 @@ import json
 import os
 import platform
 import subprocess
+import shutil
 import sys
 import zipfile
 from pathlib import Path
@@ -36,6 +37,9 @@ def build_setup(version: str, folder: Path, destination: Path) -> Path:
     folder = Path(folder).resolve()
     destination = Path(destination).resolve()
     folder_name = folder.name
+    entry = folder / "WorkBuddy2API.exe"
+    if not entry.is_file():
+        raise SystemExit(f"固定入口缺失: {entry}")
     setup = destination / f"{folder_name}-setup.exe"
     setup.unlink(missing_ok=True)
     setup.with_name(setup.name + ".sha256").unlink(missing_ok=True)
@@ -44,6 +48,7 @@ def build_setup(version: str, folder: Path, destination: Path) -> Path:
                f"/DVERSION={version}",
                f"/DPAYLOAD_DIR={folder}",
                f"/DPAYLOAD_EXE={folder_name}.exe",
+               "/DENTRY_EXE=WorkBuddy2API.exe",
                f"/DOUT_FILE={setup}",
                f"/DICON_FILE={ROOT / 'desktop' / 'assets' / 'app.ico'}",
                str(script)]
@@ -81,6 +86,7 @@ def main():
     Image.open(assets / "app.png").save(assets / "app.ico", format="ICO",
                                        sizes=[(16,16), (24,24), (32,32), (48,48), (64,64), (128,128), (256,256)])
     (ROOT / "build").mkdir(exist_ok=True)
+    (ROOT / "build" / "stable-entry-dist").mkdir(parents=True, exist_ok=True)
     resource = f'''VSVersionInfo(
       ffi=FixedFileInfo(filevers={parts + (0,)}, prodvers={parts + (0,)},
           mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0,0)),
@@ -101,6 +107,13 @@ def main():
     executable = folder / f"{folder_name}.exe"
     if not executable.is_file() or not (folder / "_internal").is_dir():
         raise SystemExit(f"onedir 构建产物不完整: {folder}")
+    # Build the fixed-name entry separately, then put it beside the versioned
+    # EXE in the release folder.  The installer puts this entry at the install
+    # root and the versioned payload in _releases.
+    entry_exe = ROOT / "build" / "stable-entry-dist" / "WorkBuddy2API" / "WorkBuddy2API.exe"
+    if not entry_exe.is_file():
+        raise SystemExit(f"固定入口构建产物不完整: {entry_exe}")
+    shutil.copy2(entry_exe, folder / "WorkBuddy2API.exe")
     for stale in (destination / f"{folder_name}.exe", destination / f"{folder_name}.exe.sha256"):
         stale.unlink(missing_ok=True)
     archive = destination / f"{folder_name}.zip"

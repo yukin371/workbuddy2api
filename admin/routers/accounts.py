@@ -713,7 +713,7 @@ def add_account(body: AccountIn, _: bool = Depends(require_admin), db: Session =
         return {"id": dup.id, "name": dup.name, "ok": True,
                 "duplicated": True,
                 "message": f"该账号已存在（id={dup.id}），已用新凭证覆盖更新"}
-    acc = Account(name=body.name) if body.name else Account()
+    acc = Account(name=body.name, vendor="workbuddy") if body.name else Account(vendor="workbuddy")
     _apply_meta(acc, body.auth_json, profile=profile, balance=balance)
     db.add(acc)
     db.commit()
@@ -818,7 +818,7 @@ def batch_add(body: AccountBatchIn, _: bool = Depends(require_admin), db: Sessio
             _post_login_automation(old.id, old.name or old.uid)
             skipped += 1
             continue
-        acc = Account(name=it.name) if it.name else Account()
+        acc = Account(name=it.name, vendor="workbuddy") if it.name else Account(vendor="workbuddy")
         _apply_meta(acc, it.auth_json, profile=profile, balance=balance)
         db.add(acc)
         db.commit()
@@ -999,7 +999,7 @@ def import_local(body: ImportLocalIn, _: bool = Depends(require_admin), db: Sess
         if uid and uid in seen:
             skipped += 1
             continue  # 同 uid 多文件 / 已存在，只导入一次
-        acc = Account()
+        acc = Account(vendor="workbuddy")
         # 这是**本机客户端自己写的**登录态，可信度天然高于网页上传，
         # 故不做额外的上游验证；`_refresh_balance` 已经会真调一次上游，
         # 失败时记为警告（凭证本身来自本机，不该因瞬时网络问题被丢弃）。

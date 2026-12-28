@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import secrets
+import shutil
 import socket
 import sys
 import threading
@@ -24,7 +25,8 @@ from desktop.runtime import configure_node, ensure_node, ensure_webview2
 from desktop.splash import SPLASH
 from desktop.tray import TrayController
 from desktop.updates import (CHANNELS, STAGING_DIR_NAME, UpdateService, is_beta_version,
-                             is_install_folder, normalize_channel, warmup_install)
+                             normalize_channel, warmup_install)
+from desktop import install_layout
 from desktop.update_scheduler import start_periodic_updates
 
 
@@ -141,14 +143,12 @@ class DesktopAPI(PortableSyncMixin, AutostartMixin):
         self.failed = False
         self.runtime_message = "正在准备 Node.js…"
         self.runtime_busy = False
-        self.update_state = {"busy": False, "message": "", "ready": False}
-        self.update_file = None
+        self.update_state = {"busy": False, "message": "", "ready": False}; self.update_file = None
         self.update_name = ""
         self.tray_startup_update_check = False
         self.startup_update_checked = False
         self.updates = UpdateService(base)
-        self.closing = threading.Event()
-        self.start_lock = threading.Lock()
+        self.closing = threading.Event(); self.start_lock = threading.Lock()
         self.runtime_lock = threading.Lock()
         self.update_lock = threading.Lock()
         # Tray mode has no window at rest; the main thread waits on this event
@@ -218,8 +218,7 @@ class DesktopAPI(PortableSyncMixin, AutostartMixin):
         return {"token": token}
 
     def update_channel(self) -> str:
-        if self.config.get("update_channel"):
-            return normalize_channel(self.config.get("update_channel"))
+        if self.config.get("update_channel"): return normalize_channel(self.config.get("update_channel"))
         # Test builds carry a -beta.N version and follow the beta channel until changed.
         return "beta" if is_beta_version(VERSION) else "stable"
 
@@ -233,7 +232,9 @@ class DesktopAPI(PortableSyncMixin, AutostartMixin):
             result, handled = self.updates.cached(channel), True
         result.update(runtime=self.runtime_message, update=self.update_state,
                       startup_prompt_handled=handled,
-                      auto_update=self.auto_update_enabled(), **self.portable_update_fields(),
+                      auto_update=self.auto_update_enabled(),
+                      rollback_versions=updater.history_for_ui(self.base),
+                      **self.portable_update_fields(),
                       **self.autostart_update_fields())
         return result
 
@@ -252,8 +253,7 @@ class DesktopAPI(PortableSyncMixin, AutostartMixin):
     def set_update_channel(self, channel):
         if channel not in CHANNELS:
             return {"error": "无效的更新渠道"}
-        self.config["update_channel"] = channel
-        atomic_json(self.base / "config.json", self.config)
+        self.config["update_channel"] = channel; atomic_json(self.base / "config.json", self.config)
         self.updates.channel = channel
         if not self.update_state.get("busy"):
             self.update_file = None
@@ -333,13 +333,15 @@ class DesktopAPI(PortableSyncMixin, AutostartMixin):
             archive = self.updates.stage(release_id, lambda n, total: self.update_state.update(
                 message=f"下载更新：{n / 1048576:.1f} / {total / 1048576:.1f} MB"), channel=self.update_channel())
             self.update_state.update(message="正在解压更新…")
-            root = Path(sys.executable).resolve().parent
-            if is_install_folder(root.name):
-                root = root.parent
+            root = install_layout.install_root(Path(sys.executable))
+            # Never unpack or warm up the next release inside the live install: that
+            # would pair the new EXE with the old _internal while the old backend runs.
+            staging = self.base / STAGING_DIR_NAME
             extracted = self.updates.extract(
                 archive, root, folder=self.updates.installed_folder(release_id),
                 progress=lambda n, total: self.update_state.update(
-                    message=f"正在解压更新：{n / 1048576:.1f} / {total / 1048576:.1f} MB"))
+                    message=f"正在解压更新：{n / 1048576:.1f} / {total / 1048576:.1f} MB"),
+                staging_root=staging)
             sha = archive.with_suffix(".sha256")
             if sha.is_file():
                 digest = sha.read_text(encoding="utf-8").strip().split()[0]
@@ -364,25 +366,74 @@ class DesktopAPI(PortableSyncMixin, AutostartMixin):
             return {"error": "请先完成下载和校验"}
         old = Path(sys.executable).resolve()
         source = Path(self.update_file).resolve()
-        root = old.parent.parent if is_install_folder(old.parent.name) else old.parent
-        target = root / source.name
-        if not source.is_file() or source.parent != (root / STAGING_DIR_NAME).resolve():
+        root = install_layout.install_root(old)
+        target = install_layout.release_target(root, source.name)
+        if not source.is_file() or source.parent != (self.base / STAGING_DIR_NAME).resolve():
             return {"error": "更新包已失效，请重新下载"}
         sha = source.with_name(source.name + ".sha256")
+        backup_target = None
         try:
+            # Keep the version being replaced so the user can roll back even
+            # after the new release has been removed from GitHub or is broken.
+            backup_target = self._remember_current_for_rollback(old, root)
             updater.spawn_apply(self.base, source, target,
                                 old=old if old != target.resolve() else None,
-                                sha_source=sha if sha.is_file() else None)
+                                sha_source=sha if sha.is_file() else None,
+                                keep_backup=backup_target is not None,
+                                backup_target=backup_target)
         except Exception as exc:
             return {"error": f"无法安装更新：{exc}"}
         self.update_state.update(busy=True, message="正在重启并应用更新…")
         threading.Thread(target=self._close_for_update, daemon=True).start()
         return {"ok": True}
 
+    def _remember_current_for_rollback(self, old: Path, root: Path) -> Path | None:
+        try:
+            return updater.remember_current_version(self.base, install_dir=root)
+        except Exception:
+            logging.getLogger("desktop.updater").warning("记录当前版本失败，继续更新", exc_info=True)
+            return None
+
+    def rollback_update(self, version: str):
+        """Switch the installed client back to a locally retained working version."""
+        if not getattr(sys, "frozen", False):
+            return {"error": "源码模式不支持回滚安装包"}
+        if self.update_state.get("busy"):
+            return {"error": "更新正在进行，稍后再回滚"}
+        try:
+            source = updater.rollback_source(self.base, version)
+        except (ValueError, OSError) as exc:
+            return {"error": str(exc)}
+        old = Path(sys.executable).resolve()
+        root = install_layout.install_root(old)
+        if Path(source).resolve() == old:
+            return {"error": "当前已经是该版本"}
+        workspace = self.base / STAGING_DIR_NAME
+        try:
+            if workspace.exists():
+                shutil.rmtree(workspace)
+            workspace.mkdir(parents=True)
+            shutil.copy2(source, workspace / source.name)
+            shutil.copytree(source.parent / "_internal", workspace / "_internal")
+            staged = workspace / source.name
+            warmup_install(staged)
+            target = install_layout.release_target(root, source.name)
+            updater.spawn_apply(self.base, staged, target,
+                                old=old if old != target.resolve() else None,
+                                keep_backup=False,
+                                backup_target=None)
+        except Exception as exc:
+            return {"error": f"无法准备回滚：{exc}"}
+        self.update_state.update(busy=True, message=f"正在重启并回滚到 v{version}…")
+        threading.Thread(target=self._close_for_update, daemon=True).start()
+        return {"ok": True}
+
     def _close_for_update(self):
         self.closing.set()
         self.wake_window_loop()
-        # The updater waits for this process to exit before replacing the EXE.
+        # The updater waits for this process to exit before replacing the EXE
+        # and before relaunching; keep the single-instance lock until then so
+        # no second copy can slip in during teardown.
         self._destroy_windows()
 
     def _destroy_windows(self):
@@ -720,12 +771,12 @@ def run(tray_mode: bool = False, background: bool = False):
     """
     if os.name != "nt":
         raise RuntimeError("桌面 EXE 支持 Windows 10/11 x64")
-    import msvcrt
     base = data_dir()
-    # Use a per-user lock rather than a PID file (stale PID files cannot block startup).
-    lock = (base / "desktop.lock").open("a+b")
+    # Per-user lock; shared open lets the updater inspect the byte lock safely.
+    lock = open(base / "desktop.lock", "a+b", buffering=0)
     lock.seek(0)
     try:
+        import msvcrt
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
     except OSError:
         ctypes.windll.user32.MessageBoxW(None, "WorkBuddy2API 已在运行，请查看系统托盘图标。", "WorkBuddy2API", 64)
@@ -817,4 +868,5 @@ def run(tray_mode: bool = False, background: bool = False):
             mirror.stop()
         if tray:
             tray.stop()
-        lock.close()
+        if lock and not getattr(lock, "closed", False):
+            lock.close()
