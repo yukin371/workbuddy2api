@@ -6,7 +6,9 @@ import os
 import subprocess
 import tempfile
 import time
+import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -30,6 +32,28 @@ def _connection_failure(exc) -> bool:
     return "tunnel connection failed" in message or "proxy" in message
 
 
+def _loopback_host(url: str) -> bool:
+    """True when the host resolves only to loopback, e.g. a hosts/DNS block.
+
+    Local DNS filters often point GitHub redirect hosts such as
+    release-assets.githubusercontent.com at 127.0.0.1/::1. A direct
+    connection then fails with WinError 10061/timeout while the system proxy
+    can still fetch the asset, so prefer the proxy for these hosts.
+    """
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if not host:
+            return False
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, ValueError):
+        return False
+    addresses = [info[4][0] for info in infos if info[4]]
+    return bool(addresses) and all(
+        address in ("127.0.0.1", "::1") or address.startswith("127.") for address in addresses)
+
+
 def _copy_request(request):
     return urllib.request.Request(
         request.full_url, data=request.data, headers=dict(request.header_items()),
@@ -46,9 +70,15 @@ def open_url(request, timeout=30, attempts=4, start_direct=False):
     times because GitHub asset delivery can also drop or time out transiently.
     """
     last = None
+    # A hosts/DNS block can point a redirect host at loopback. The system
+    # proxy resolves the name itself, so prefer it when that happens.
+    proxy_first = _loopback_host(request.full_url) and bool(urllib.request.getproxies())
     for attempt in range(max(1, attempts)):
         try:
-            if (attempt % 2 == 0) != bool(start_direct):
+            use_proxy = (attempt % 2 == 0) != bool(start_direct)
+            if proxy_first:
+                use_proxy = not use_proxy
+            if use_proxy:
                 return urllib.request.urlopen(_copy_request(request), timeout=timeout)
             direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             # A failed proxy attempt mutates Request.host/_tunnel_host, so never reuse it.
