@@ -22,6 +22,12 @@ class Bridge:
     def desktop_login(self):
         return self._controller.desktop_login()
 
+    def lan_pair_code(self):
+        return self._controller.lan_pair_code()
+
+    def revoke_lan_devices(self):
+        return self._controller.revoke_lan_devices()
+
     def check_updates(self, force=False):
         return self._controller.check_updates(force)
 

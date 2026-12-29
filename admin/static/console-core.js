@@ -277,6 +277,51 @@ async function doLogin() {
     if (btn) { btn.disabled = false; btn.textContent = "登录"; }
   }
 }
+async function lanGeneratePairCode() {
+  const err = $("#lanPairErr"), hint = $("#lanHostHint");
+  try {
+    if (!window.pywebview?.api?.lan_pair_code) throw new Error("请在本机桌面客户端内操作");
+    const j = await pywebview.api.lan_pair_code();
+    const input = $("#lanPairCode");
+    if (input) input.value = j.code || "";
+    try {
+      const net = await (await api("/api/app/network")).json();
+      const ips = net.lan_ips || [];
+      const port = location.port || net.port || "";
+      if (hint) {
+        hint.textContent = ips.length
+          ? "手机访问：http://" + ips[0] + (port ? ":" + port : "") + "/admin（配对码 " + (j.code || "") + "，10 分钟内有效）"
+          : "未检测到内网 IPv4，请检查 Wi-Fi 或有线连接";
+        hint.classList.remove("hidden");
+      }
+    } catch (_) {}
+    if (err) err.classList.add("hidden");
+  } catch (e) {
+    if (err) { err.textContent = String(e.message || e); err.classList.remove("hidden"); }
+  }
+}
+
+async function lanPairLogin() {
+  const input = $("#lanPairCode"), btn = $("#lanPairBtn"), err = $("#lanPairErr");
+  const code = (input?.value || "").trim().toUpperCase();
+  if (!code) { if (err) { err.textContent = "请输入配对码"; err.classList.remove("hidden"); } return; }
+  if (btn) { btn.disabled = true; btn.textContent = "配对中..."; }
+  try {
+    const r = await fetch("/api/lan/pair", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code })
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((j && (j.detail || j.message)) || "配对失败");
+    TOKEN = j.token; localStorage.setItem(TOKEN_KEY, TOKEN);
+    _localSessionReady = false;
+    enterApp();
+  } catch (e) {
+    if (err) { err.textContent = String(e.message || e); err.classList.remove("hidden"); }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "配对并登录"; }
+  }
+}
+
 function logout() { localStorage.removeItem(TOKEN_KEY); location.reload(); }
 function enterApp() {
   $("#login").classList.add("hidden"); $("#app").classList.remove("hidden");

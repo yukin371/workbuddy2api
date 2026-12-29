@@ -195,10 +195,13 @@ async function plSend(){
       // 会话可能已过期（超时/已消费）→ 清掉，下次点击自动重开
       if(d && d.step === "session") _plSid = "";
       toast(String(msg), "err");
-      // 仅 5xx/结果未知或 429 才锁冷却；被本地安全软件拦截或 4xx 未发出时可立即重试。
+      // 仅明确 429 限流或上游确认发出时才锁冷却；被本地安全软件拦截或
+      // 5xx 未确认结果时可立即重试。
       const st = Number(r.status || 0), retry = Number(r.headers.get('Retry-After')) || 0;
-      if (st >= 500 || (d && d.reason === 'sending_unknown')) plStartCountdown(retry || 60);
-      else if (st === 429 && retry > 0) plStartCountdown(retry); else plEnsureSendable();
+      // 只有服务端明确 429（上游限流）才倒计时；被拦截、4xx、5xx 未确认
+      // 的结果都不锁 60 秒，保留会话可立即重试。
+      if (st === 429 && retry > 0) plStartCountdown(retry);
+      else plEnsureSendable();
       return;
     }
     _plMobile = mobile; $("#plMobile").value = "";

@@ -155,6 +155,8 @@ app.include_router(client_profile.router)
 if os.getenv("WORKBUDDY_ANDROID") != "1":
     from admin.routers import app_source
     app.include_router(app_source.router)
+    from admin.routers import lan_access
+    app.include_router(lan_access.router)
 app.include_router(login_router.router)
 app.include_router(releases.router)
 # 自助上传页（无需后台登录态）：复刻 WorkBuddy 手机号登录页，

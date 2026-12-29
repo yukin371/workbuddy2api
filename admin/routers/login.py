@@ -66,14 +66,17 @@ _sms_exit_blocked_until = 0.0
 _sms_exit_hits: list[float] = []
 
 
-def _check_sms_quota(ip: str, mobile: str = "") -> None:
+def _check_sms_quota(ip: str, mobile: str = "", *, reserve: bool = False) -> float:
     """发码节流。超限直接 429。
 
     * `mobile` 非空时按号码限 60 秒间隔；
-    * 所有客户端共用出口的最小间隔和每小时上限，失败请求也占配额；
+    * 所有客户端共用出口的最小间隔和每小时上限；
     * 任意情况下按客户端 IP 限每小时 `SMS_MAX_PER_HOUR` 次。
+
+    只在**确认发送成功**后由 `_record_sms_sent` 写时间戳，`_check_sms_quota`
+    只做前置检查。这样卡巴斯基/网络拦截导致上游未收到请求时，不会留下
+    60 秒冷却或消耗每小时配额。
     """
-    global _sms_exit_last
     now = time.time()
     with _sms_lock:
         _sms_exit_hits[:] = [stamp for stamp in _sms_exit_hits if now - stamp < 3600]
@@ -98,6 +101,15 @@ def _check_sms_quota(ip: str, mobile: str = "") -> None:
         if len(hits) >= SMS_MAX_PER_HOUR:
             raise HTTPException(status_code=429,
                                 detail="本小时发送次数已达上限，请稍后再试")
+    return now
+
+
+def _record_sms_sent(ip: str, mobile: str, sent_at: float | None = None) -> float:
+    """上游确认已发码后写配额；失败路径不调用。"""
+    global _sms_exit_last
+    now = sent_at if sent_at is not None else time.time()
+    with _sms_lock:
+        hits = [t for t in _sms_log.get(ip, []) if now - t < 3600]
         hits.append(now)
         _sms_log[ip] = hits
         if mobile:
@@ -110,6 +122,7 @@ def _check_sms_quota(ip: str, mobile: str = "") -> None:
         for key, stamp in list(_sms_mobile_last.items()):
             if now - stamp > 3600:
                 del _sms_mobile_last[key]
+    return now
 
 
 class StartOut(BaseModel):
@@ -151,17 +164,16 @@ def _clean_nick(v) -> str:
 
 
 def _verify_and_store(sess, code: str, db: Session, account_id: Optional[int] = None) -> dict:
-    """登录收尾的**唯一**实现：校验验证码 → 换凭证 → 双重校验 → 入池去重。
-
-    管理端与公开自助端都走这里，**刻意不各写一份**：
-    两条路径对「什么算合法凭证」的判定必须完全一致 —— 否则公开端一旦放宽，
-    就等于给号池开了一个后门，而这种不一致极难在 review 里发现。
-
-    返回一份内部结构，由调用方决定回显多少（公开端会抹掉 uid / 账号 id）。
-    """
+    # 验证码校验失败且上游提示已失效/已使用时，清掉会话的旧 state_token，
+    # 让前端回到发码步骤重新获取，而不是卡在“验证码已使用”的死路。
     try:
         result = wb_login.verify_sms(sess, code)
     except wb_login.WbLoginError as e:
+        if e.reason == "session_expired" or "已使用" in (e.message or ""):
+            with sess.lock:
+                sess.sms_state_token = ""
+                sess.code_sent_at = 0.0
+                sess.sms_verified = False
         raise _fail(e, 502)
     return _store_verified_credential(result["credential"], result["meta"] or {}, db, account_id=account_id)
 
@@ -376,8 +388,15 @@ def _send_guarded(body, ip):
                 raise wb_login.WbLoginError("会话已失效", step="session")
             if sess.sms_state_token and (sess.mobile != mobile or sess.country_code != body.country_code.lstrip("+")):
                 raise wb_login.WbLoginError("请先完成当前手机号的验证码验证", step="mobile")
-            _check_sms_quota(ip, body.country_code + ":" + mobile)
-            # An upstream failure or timeout may still have sent an SMS. Keep the quota.
+            _check_sms_quota(ip, body.country_code + ":" + mobile, reserve=False)
+            # 同一会话的同一手机号 60 秒内不允许重复发码；冷却是会话级的，
+            # 未确认发出的拦截失败不写时间戳，因此可以立即重试。
+            if sess.sms_state_token and sess.code_sent_at and sess.mobile == mobile and (time.time() - sess.code_sent_at) < SMS_MIN_INTERVAL:
+                wait = int(SMS_MIN_INTERVAL - (time.time() - sess.code_sent_at)) + 1
+                raise HTTPException(429, detail=f"该手机号发送过于频繁，请 {wait} 秒后再试",
+                                    headers={"Retry-After": str(wait)})
+            # 只有上游明确确认发出（拿到 state_token）才占用 60 秒配额；
+            # 被本地安全软件拦截、超时、非 JSON、上游 5xx 均视为未发出，允许立即重试。
             try:
                 out = wb_login.send_sms(sess, mobile, body.country_code)
             except wb_login.WbLoginError as error:
@@ -385,14 +404,19 @@ def _send_guarded(body, ip):
                     with _sms_lock:
                         _sms_exit_blocked_until = time.time() + 300
                 raise
+            _record_sms_sent(ip, body.country_code + ":" + mobile, getattr(sess, "code_sent_at", None))
     except wb_login.WbLoginError as error:
         response = _fail(error, 400 if error.step in ("mobile", "session") else 502)
         if error.step == "sms_send":
-            response.headers = {"Retry-After": str(max(SMS_MIN_INTERVAL, int(_sms_exit_blocked_until - time.time()) + 1))}
+            retry = max(1, int(_sms_exit_blocked_until - time.time()) + 1)
+            if retry > 1:
+                response.headers = {"Retry-After": str(retry)}
         raise response
     except wb_login.httpx.RequestError:
-        raise HTTPException(502, detail={"message": "短信发送结果未知，请稍后再试", "step": "sms_send"},
-                            headers={"Retry-After": str(SMS_MIN_INTERVAL)}) from None
+        # 请求可能在上游已发出后才断开：仅对出口做一次很短的同号重试保护，
+        # 不写 60 秒手机号冷却，也不消耗每小时发码配额。
+        raise HTTPException(502, detail={"message": "短信发送结果未知，可稍后立即重试", "step": "sms_send", "reason": "sending_unknown"},
+                            headers={"Retry-After": "3"}) from None
     return {"ok": True, "expires_in": out.get("expires_in", 60), "retry_after": SMS_MIN_INTERVAL}
 
 

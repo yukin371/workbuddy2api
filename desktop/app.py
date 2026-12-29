@@ -93,6 +93,9 @@ def configure_environment(base: Path) -> dict:
         atomic_json(file, config)
     fill_defaults(file, config, auto_update=False, portable_sync=False)
     os.environ.update({"WORKBUDDY_DESKTOP": "1", "WORKBUDDY_DESKTOP_DATA": str(base),
+                       "WB_LAN_PAIR_CODE": str(config.get("lan_pair_code") or ""),
+                       "WB_LAN_PAIR_EXPIRES": str(config.get("lan_pair_expires") or 0),
+                       "WB_LAN_REVOKED_AT": str(config.get("lan_revoked_at") or 0),
                        "ADMIN_DATABASE_URL": "sqlite:///" + (base / "workbuddy.db").as_posix(),
                        "ADMIN_GATEWAY_LIMIT_BACKEND": "memory", "ADMIN_HOST": "0.0.0.0",
                        "ADMIN_USERNAME": config["username"], "ADMIN_PASSWORD": config["password"],
@@ -203,6 +206,30 @@ class DesktopAPI(PortableSyncMixin, AutostartMixin):
                 source.seek(max(0, log.stat().st_size - 8192))
                 report += "\n本地服务日志末尾（凭据脱敏）：\n" + source.read(8192).decode("utf-8", errors="replace")
         return {"report": safe_error_text(report)}
+
+    def lan_pair_code(self):
+        """生成/更换局域网配对码：本机授权，其他设备凭它换取管理令牌。"""
+        if not local_console_url(self.window.get_current_url(), self.port):
+            raise RuntimeError("只允许本地桌面界面生成配对码")
+        code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
+        self.config["lan_pair_code"] = code
+        self.config["lan_pair_expires"] = int(time.time()) + 10 * 60
+        atomic_json(self.base / "config.json", self.config)
+        os.environ["WB_LAN_PAIR_CODE"] = code
+        os.environ["WB_LAN_PAIR_EXPIRES"] = str(self.config["lan_pair_expires"])
+        return {"code": code, "expires_at": self.config["lan_pair_expires"]}
+
+    def revoke_lan_devices(self):
+        if not local_console_url(self.window.get_current_url(), self.port):
+            raise RuntimeError("只允许本地桌面界面撤销局域网设备")
+        self.config["lan_pair_code"] = ""
+        self.config["lan_pair_expires"] = 0
+        self.config["lan_revoked_at"] = int(time.time())
+        atomic_json(self.base / "config.json", self.config)
+        os.environ["WB_LAN_PAIR_CODE"] = ""
+        os.environ["WB_LAN_PAIR_EXPIRES"] = "0"
+        os.environ["WB_LAN_REVOKED_AT"] = str(self.config["lan_revoked_at"])
+        return {"ok": True}
 
     def desktop_login(self):
         if not local_console_url(self.window.get_current_url(), self.port):

@@ -47,6 +47,39 @@ def local_client_key() -> ApiKey:
 # 管理后台登录
 # ---------------------------------------------------------------------------
 
+def create_lan_token() -> str:
+    """局域网配对会话令牌：可撤销、30 天有效，独立于桌面 local_shell 令牌。"""
+    import jwt as _jwt
+    from datetime import datetime, timedelta
+
+    now = datetime.utcnow()
+    return _jwt.encode({"sub": settings.ADMIN_USERNAME, "iat": int(now.timestamp()),
+                        "exp": now + timedelta(days=30), "lan_access": True},
+                       settings.JWT_SECRET, algorithm="HS256")
+
+
+def verify_lan_token(token: str | None) -> bool:
+    import jwt as _jwt
+
+    if not token:
+        return False
+    try:
+        payload = _jwt.decode(token, settings.JWT_SECRET, algorithms=["HS256"])
+    except Exception:
+        return False
+    if payload.get("lan_access") is not True:
+        return False
+    if payload.get("sub") != settings.ADMIN_USERNAME:
+        return False
+    import os as _os
+    revoked = int(_os.getenv("WB_LAN_REVOKED_AT") or 0)
+    # JWT 若不含 iat（旧签发），无法证明早于撤销时间，按已撤销处理。
+    iat = payload.get("iat")
+    if revoked and (iat is None or float(iat) <= revoked):
+        return False
+    return True
+
+
 def create_admin_token() -> str:
     import jwt  # 惰性导入：jwt/cryptography 仅在真正签发或校验令牌时加载
 
@@ -63,6 +96,11 @@ def verify_admin_token(token: str | None):
     try:
         payload = jwt.decode(token, settings.JWT_SECRET, algorithms=["HS256"])
         local_runtime = os.getenv("WORKBUDDY_DESKTOP") == "1" or os.getenv("WORKBUDDY_ANDROID") == "1"
+        if payload.get("lan_access") is True:
+            revoked = int(os.getenv("WB_LAN_REVOKED_AT") or 0)
+            iat = payload.get("iat")
+            if revoked and (iat is None or float(iat) <= revoked):
+                raise HTTPException(status_code=401, detail="局域网配对已撤销，请重新配对")
         if "exp" not in payload and not (local_runtime and payload.get("local_shell") is True):
             raise HTTPException(status_code=401, detail="无效令牌")
         if payload.get("sub") != settings.ADMIN_USERNAME:

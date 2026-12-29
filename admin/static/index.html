@@ -49,6 +49,19 @@
       <i class="fa-solid fa-right-to-bracket mr-1"></i> 登录
     </button>
     <p id="loginErr" class="text-red-500 text-xs mt-3 text-center hidden"></p>
+    <details id="lanPairBox" style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border)">
+      <summary style="cursor:pointer;font-size:12px;color:var(--fg-muted)">局域网设备登录（手机/平板）</summary>
+      <p style="font-size:11px;color:var(--fg-muted);margin:8px 0 6px">
+        在本机桌面端生成配对码后，用其他设备访问当前地址并输入配对码。其他设备只使用本机号池，不会登录或复制官方账号。
+      </p>
+      <button id="lanGenBtn" type="button" onclick="lanGeneratePairCode()" class="w-full rounded-lg py-2 text-sm font-medium mb-2"
+              style="border:1px solid var(--border);background:var(--surface)">在本机生成配对码</button>
+      <p id="lanHostHint" class="text-xs hidden" style="color:var(--fg-muted);margin-bottom:6px"></p>
+      <input id="lanPairCode" class="w-full border rounded-lg px-3 py-2 mb-2 text-sm" placeholder="输入 8 位配对码" autocomplete="off" />
+      <button id="lanPairBtn" type="button" onclick="lanPairLogin()" class="w-full rounded-lg py-2 text-sm font-medium"
+              style="border:1px solid var(--border);background:var(--surface)">配对并登录</button>
+      <p id="lanPairErr" class="text-red-500 text-xs mt-2 hidden"></p>
+    </details>
   </div>
 </div>
 

@@ -580,7 +580,9 @@
       return api("/api/join/send", { sid: sid, mobile: mobile, country_code:country });
     }).then(function (r) {
       if (!r.ok) {
-        countdown(r.retryAfter || 60);
+        // 仅明确 429 限流才进入冷却；被拦截 / 5xx 不锁 60 秒。
+        var retry = Number(r.retryAfter || r.data && r.data.retry_after || 0);
+        if (r.status === 429 && retry > 0) countdown(retry);
         // 会话过期：清掉，下次点击自动重开
         if (r.data && r.data.detail && r.data.detail.step === "session") sid = "";
         throw { data: r.data };
