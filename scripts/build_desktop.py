@@ -44,8 +44,11 @@ def build_setup(version: str, folder: Path, destination: Path) -> Path:
     setup.unlink(missing_ok=True)
     setup.with_name(setup.name + ".sha256").unlink(missing_ok=True)
     script = ROOT / "desktop" / "installer.nsi"
+    from packaging.version import Version
+    numeric_version = ".".join(str(part) for part in Version(version).release[:3] + (0,))
     command = [str(find_makensis()),
                f"/DVERSION={version}",
+               f"/DVERSION_NUMERIC={numeric_version}",
                f"/DPAYLOAD_DIR={folder}",
                f"/DPAYLOAD_EXE={folder_name}.exe",
                "/DENTRY_EXE=WorkBuddy2API.exe",

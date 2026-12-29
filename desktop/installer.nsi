@@ -53,7 +53,11 @@ ShowUninstDetails show
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "English"
 
-VIProductVersion "${VERSION}.0"
+; VIProductVersion 只接受 X.X.X.X 数字，beta 等后缀由 VERSION_NUMERIC 拆出。
+!ifndef VERSION_NUMERIC
+  !define VERSION_NUMERIC "${VERSION}"
+!endif
+VIProductVersion "${VERSION_NUMERIC}"
 VIAddVersionKey "ProductName" "WorkBuddy2API"
 VIAddVersionKey "CompanyName" "WorkBuddy2API"
 VIAddVersionKey "FileDescription" "WorkBuddy2API Installer"
